@@ -176,7 +176,9 @@ namespace Confluent.SchemaRegistry
             Float,
             Double,
             Boolean,
-            Null
+            Null,
+            // Any value, as a JSON Schema empty schema ({}) accepts. Not a primitive.
+            Any
         }
     }
 }

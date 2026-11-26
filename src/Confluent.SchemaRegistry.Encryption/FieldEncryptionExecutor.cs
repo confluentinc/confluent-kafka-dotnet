@@ -16,6 +16,8 @@
 
 using System.Collections.Generic;
 using System.Threading.Tasks;
+using Google.Protobuf;
+using Google.Protobuf.Reflection;
 
 namespace Confluent.SchemaRegistry.Encryption
 {
@@ -86,9 +88,32 @@ namespace Confluent.SchemaRegistry.Encryption
 
         }
 
+        private const string VariantTypeName = "confluent.type.Variant";
+        private static readonly string[] VariantFieldNames = { "metadata", "value" };
+
         public async Task<object> Transform(RuleContext ctx, RuleContext.FieldContext fieldCtx, object fieldValue)
         {
+            if (fieldValue is IMessage message && message.Descriptor.FullName == VariantTypeName)
+            {
+                return await TransformVariant(ctx, message).ConfigureAwait(false);
+            }
             return await transform.Transform(ctx, fieldCtx.Type, fieldValue).ConfigureAwait(false);
+        }
+
+        // The Protobuf walk hands a variant over as one message. Its metadata and value are
+        // encrypted (or decrypted) separately as bytes, as an ordinary bytes field would be.
+        private async Task<IMessage> TransformVariant(RuleContext ctx, IMessage variant)
+        {
+            IMessage copy = variant.Descriptor.Parser.ParseFrom(variant.ToByteString());
+            foreach (string name in VariantFieldNames)
+            {
+                FieldDescriptor fd = copy.Descriptor.FindFieldByName(name);
+                byte[] bytes = ((ByteString)fd.Accessor.GetValue(copy)).ToByteArray();
+                byte[] result = (byte[])await transform.Transform(ctx, RuleContext.Type.Bytes, bytes)
+                    .ConfigureAwait(false);
+                fd.Accessor.SetValue(copy, ByteString.CopyFrom(result));
+            }
+            return copy;
         }
 
         public void Dispose()

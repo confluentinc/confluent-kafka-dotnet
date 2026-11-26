@@ -54,7 +54,7 @@ namespace Confluent.SchemaRegistry.Serdes
             RuleContext.FieldContext fieldContext = ctx.CurrentField();
             if (fieldContext != null)
             {
-                fieldContext.Type = GetType(effectiveType);
+                fieldContext.Type = IsEmpty(schema) ? RuleContext.Type.Any : GetType(effectiveType);
             }
 
             // Only enter this block if effectiveType has multiple flags (needs resolution)
@@ -97,8 +97,15 @@ namespace Confluent.SchemaRegistry.Serdes
             {
                 if (schema.AllOf.Count > 0)
                 {
+                    // An empty conjunct adds no constraint, so it is skipped when another conjunct gives a
+                    // concrete type; otherwise it is walked, and the field is treated as a variant.
+                    bool typed = schema.AllOf.Any(s => IsConcrete(ResolveReferences(s)));
                     foreach (JsonSchema subschema in schema.AllOf)
                     {
+                        if (typed && IsEmpty(ResolveReferences(subschema)))
+                        {
+                            continue;
+                        }
                         message = await Transform(ctx, rootSchema, subschema, path, message, fieldTransform, null).ConfigureAwait(false);
                     }
                 }
@@ -180,6 +187,8 @@ namespace Confluent.SchemaRegistry.Serdes
                         case JsonObjectType.Integer:
                         case JsonObjectType.Number:
                         case JsonObjectType.String:
+                        // An empty schema is passed on too, as Type.Any, so an executor can reject it.
+                        case JsonObjectType.None when IsEmpty(schema):
                             ISet<string> ruleTags = ctx.Rule.Tags ?? new HashSet<string>();
                             ISet<string> intersect = new HashSet<string>(fieldContext.Tags);
                             intersect.IntersectWith(ruleTags);
@@ -582,7 +591,56 @@ namespace Confluent.SchemaRegistry.Serdes
 
         private static RuleContext.Type GetType(JsonSchema rootSchema, JsonSchema schema)
         {
-            return GetType(GetSchemaType(rootSchema, schema));
+            return IsEmpty(schema) ? RuleContext.Type.Any : GetType(GetSchemaType(rootSchema, schema));
+        }
+
+        private static readonly string[] ValidationExtensionKeywords =
+            { "const", "if", "then", "else", "contains", "propertyNames", "dependencies" };
+
+        /// <summary>
+        ///     Whether the schema accepts any value ({}): no type, reference, subschema or other
+        ///     validation keyword. Its type is never mutated, as only a multi-type schema's is.
+        /// </summary>
+        private static bool IsEmpty(JsonSchema schema)
+        {
+            return schema.Type == JsonObjectType.None
+                   && schema.Reference == null
+                   && schema.AllOf.Count == 0 && schema.AnyOf.Count == 0 && schema.OneOf.Count == 0
+                   && schema.Not == null
+                   && schema.Properties.Count == 0 && schema.PatternProperties.Count == 0
+                   && schema.AdditionalPropertiesSchema == null && schema.RequiredProperties.Count == 0
+                   && schema.Item == null && schema.Items.Count == 0
+                   && schema.Enumeration.Count == 0
+                   && schema.Format == null && schema.Pattern == null
+                   && schema.MinLength == null && schema.MaxLength == null
+                   && schema.Minimum == null && schema.Maximum == null && schema.MultipleOf == null
+                   && (schema.ExtensionData == null
+                       || !ValidationExtensionKeywords.Any(schema.ExtensionData.ContainsKey));
+        }
+
+        /// <summary>Follows $ref references to the schema referred to, stopping at a cycle.</summary>
+        private static JsonSchema ResolveReferences(JsonSchema schema)
+        {
+            // JsonSchema does not override Equals, so this is an identity set.
+            var seen = new HashSet<JsonSchema>();
+            while (schema.Reference != null && seen.Add(schema))
+            {
+                schema = schema.Reference;
+            }
+            return schema;
+        }
+
+        /// <summary>
+        ///     Whether the transform walk transforms a value against this schema, rather than
+        ///     passing over it as it does a not, conditional or empty schema, or a reference cycle.
+        /// </summary>
+        private static bool IsConcrete(JsonSchema schema)
+        {
+            return schema.Reference == null
+                   && !IsEmpty(schema)
+                   && !(schema.Type == JsonObjectType.None
+                        && (schema.Not != null
+                            || (schema.ExtensionData != null && schema.ExtensionData.ContainsKey("if"))));
         }
 
         private static RuleContext.Type GetType(JsonObjectType type)

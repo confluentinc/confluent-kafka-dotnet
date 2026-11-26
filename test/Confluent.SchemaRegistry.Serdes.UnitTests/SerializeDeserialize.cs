@@ -1742,6 +1742,67 @@ namespace Confluent.SchemaRegistry.Serdes.UnitTests
             Assert.True(pic.SequenceEqual((byte[])result["picture"]));
         }
 
+        private const string VariantRecordSchema =
+            "{\"type\":\"record\",\"name\":\"confluent.type.Variant\",\"logicalType\":\"variant\"," +
+            "\"fields\":[{\"name\":\"metadata\",\"type\":\"bytes\"},{\"name\":\"value\",\"type\":\"bytes\"}]}";
+
+        /// <summary>
+        ///     Writes a variant into a tagged field. The variant reaches the executor as one
+        ///     Variant value, which cannot hold ciphertext, so the write is rejected.
+        /// </summary>
+        private async Task AssertVariantFieldEncryptionRejected(string payloadType)
+        {
+            var schemaStr = "{\"type\":\"record\",\"name\":\"User\",\"namespace\":\"example.avro\",\"fields\":[" +
+                "{\"name\":\"payload\",\"confluent:tags\":[\"PII\"],\"type\":" + payloadType + "}]}";
+            var schema = new RegisteredSchema("topic-value", 1, 1, schemaStr, SchemaType.Avro, null);
+            schema.RuleSet = new RuleSet(new List<Rule>(),
+                new List<Rule>
+                {
+                    new Rule("encryptPII", RuleKind.Transform, RuleMode.WriteRead, "ENCRYPT", new HashSet<string>
+                    {
+                        "PII"
+                    }, new Dictionary<string, string>
+                    {
+                        ["encrypt.kek.name"] = "kek1",
+                        ["encrypt.kms.type"] = "local-kms",
+                        ["encrypt.kms.key.id"] = "mykey"
+                    })
+                }
+            );
+            store[schemaStr] = 1;
+            subjectStore["topic-value"] = new List<RegisteredSchema> { schema };
+            var config = new AvroSerializerConfig
+            {
+                AutoRegisterSchemas = false,
+                UseLatestVersion = true
+            };
+            config.Set("rules.secret", "mysecret");
+            RuleRegistry ruleRegistry = new RuleRegistry();
+            IRuleExecutor ruleExecutor = new FieldEncryptionExecutor(dekRegistryClient, clock);
+            ruleRegistry.RegisterExecutor(ruleExecutor);
+            var serializer = new AvroSerializer<GenericRecord>(schemaRegistryClient, config, ruleRegistry);
+
+            var user = new GenericRecord((RecordSchema)Avro.Schema.Parse(schemaStr));
+            user.Add("payload", Variant.ParseJson("{\"ssn\":\"123-45-6789\"}"));
+
+            var e = await Assert.ThrowsAnyAsync<Exception>(() => serializer.SerializeAsync(user,
+                new SerializationContext(MessageComponentType.Value, testTopic, new Headers())));
+            var cause = Assert.IsType<RuleException>(e.InnerException);
+            Assert.Equal("Type Record not supported for encryption", cause.Message);
+        }
+
+        [Fact]
+        public async Task GenericRecordFieldEncryptionVariantRejected()
+        {
+            await AssertVariantFieldEncryptionRejected(VariantRecordSchema);
+        }
+
+        [Fact]
+        public async Task GenericRecordFieldEncryptionVariantInUnionRejected()
+        {
+            await AssertVariantFieldEncryptionRejected("[\"null\",\"string\"," + VariantRecordSchema + "]");
+        }
+
         [Fact]
         public async Task GenericRecordPayloadEncryption()
         {

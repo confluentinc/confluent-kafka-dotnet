@@ -28,6 +28,9 @@ using Confluent.Kafka.Examples.Protobuf;
 using Confluent.SchemaRegistry.Encryption;
 using Example;
 using Google.Protobuf;
+using Parity;
+using PbVariant = Confluent.SchemaRegistry.Serdes.Protobuf.Variant;
+using SrVariant = Confluent.SchemaRegistry.Variant;
 
 
 namespace Confluent.SchemaRegistry.Serdes.UnitTests
@@ -505,6 +508,73 @@ namespace Confluent.SchemaRegistry.Serdes.UnitTests
             Assert.Equal(user.FavoriteColor, result.FavoriteColor);
             Assert.Equal(user.FavoriteNumber, result.FavoriteNumber);
             Assert.True(pic.SequenceEqual(result.Picture));
+        }
+
+        [Fact]
+        public async Task FieldEncryptionVariant()
+        {
+            string schemaStr = @"syntax = ""proto3"";
+            import ""confluent/meta.proto"";
+            import ""confluent/type/variant.proto"";
+
+            package parity;
+
+            message ParityPlain {
+                .confluent.type.Variant data = 3 [(.confluent.field_meta) = { tags: ""PII"" }];
+                string plain = 4;
+            }";
+
+            var schema = new RegisteredSchema("topic-value", 1, 1, schemaStr, SchemaType.Protobuf, null);
+            schema.RuleSet = new RuleSet(new List<Rule>(),
+                new List<Rule>
+                {
+                    new Rule("encryptPII", RuleKind.Transform, RuleMode.WriteRead, "ENCRYPT", new HashSet<string>
+                    {
+                        "PII"
+                    }, new Dictionary<string, string>
+                    {
+                        ["encrypt.kek.name"] = "kek1",
+                        ["encrypt.kms.type"] = "local-kms",
+                        ["encrypt.kms.key.id"] = "mykey"
+                    })
+                }
+            );
+            store[schemaStr] = 1;
+            subjectStore["topic-value"] = new List<RegisteredSchema> { schema };
+            var config = new ProtobufSerializerConfig
+            {
+                AutoRegisterSchemas = false,
+                UseLatestVersion = true
+            };
+            config.Set("rules.secret", "mysecret");
+            RuleRegistry ruleRegistry = new RuleRegistry();
+            IRuleExecutor ruleExecutor = new FieldEncryptionExecutor(dekRegistryClient, clock);
+            ruleRegistry.RegisterExecutor(ruleExecutor);
+            var serializer = new ProtobufSerializer<ParityPlain>(schemaRegistryClient, config, ruleRegistry);
+            var deserializer = new ProtobufDeserializer<ParityPlain>(schemaRegistryClient, null, ruleRegistry);
+
+            var variant = SrVariant.ParseJson("{\"ssn\":\"123-45-6789\"}");
+            var message = new ParityPlain
+            {
+                Data = new PbVariant
+                {
+                    Metadata = ByteString.CopyFrom(variant.MetadataBytes),
+                    Value = ByteString.CopyFrom(variant.StandaloneValueBytes)
+                },
+                Plain = "hi"
+            };
+
+            Headers headers = new Headers();
+            var bytes = await serializer.SerializeAsync(message, new SerializationContext(MessageComponentType.Value, testTopic, headers));
+
+            // Both of the variant's byte fields go out encrypted.
+            var raw = ParityPlain.Parser.ParseFrom(new SchemaId(SchemaType.Protobuf).FromBytes(bytes).ToArray());
+            Assert.Equal("hi", raw.Plain);
+            Assert.NotEqual(message.Data.Metadata, raw.Data.Metadata);
+            Assert.NotEqual(message.Data.Value, raw.Data.Value);
+
+            var result = await deserializer.DeserializeAsync(bytes, false, new SerializationContext(MessageComponentType.Value, testTopic, headers));
+            Assert.Equal(message, result);
         }
 
         [Fact]
