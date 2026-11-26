@@ -1636,15 +1636,13 @@ namespace Confluent.SchemaRegistry.Serdes.UnitTests
         }
 
         [Fact]
-        public async Task FieldEncryptionVariantInTaggedObjectLeftAlone()
+        public async Task FieldEncryptionVariantInTaggedObject()
         {
-            // An object's tag does not reach its properties, so {} is left as is, like its string sibling
-            string message = "{\"id\": \"1\", \"profile\": {\"name\": \"bob\", \"extra\": {\"ssn\": \"123-45-6789\"}}}";
-            var bytes = await SerializeWithEncryption(VariantSchema(
+            // {} takes the enclosing object's tag, as in the Java client
+            await AssertVariantEncryptionRejected(
                 "{\"type\": \"object\", \"confluent:tags\": [\"PII\"], \"properties\": "
-                + "{\"name\": {\"type\": \"string\"}, \"extra\": {}}}"), "PII", message);
-            Assert.True(JToken.DeepEquals(JObject.Parse(message), WrittenPayload(bytes)));
-            Assert.True(JToken.DeepEquals(JObject.Parse(message), await DeserializeWithEncryption(bytes)));
+                + "{\"name\": {\"type\": \"string\"}, \"extra\": {}}}",
+                "{\"name\": \"bob\", \"extra\": {\"ssn\": \"123-45-6789\"}}");
         }
 
         [Fact]
