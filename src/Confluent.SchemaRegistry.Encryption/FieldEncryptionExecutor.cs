@@ -97,6 +97,10 @@ namespace Confluent.SchemaRegistry.Encryption
             {
                 return await TransformVariant(ctx, message).ConfigureAwait(false);
             }
+            if (fieldValue is Variant || fieldValue is VariantBytes)
+            {
+                return await TransformAvroVariant(ctx, fieldValue).ConfigureAwait(false);
+            }
             return await transform.Transform(ctx, fieldCtx.Type, fieldValue).ConfigureAwait(false);
         }
 
@@ -114,6 +118,36 @@ namespace Confluent.SchemaRegistry.Encryption
                 fd.Accessor.SetValue(copy, ByteString.CopyFrom(result));
             }
             return copy;
+        }
+
+        // The Avro walk hands a variant over as one value, metadata and value encrypted separately
+        // as bytes. Written, the ciphertext travels as unchecked VariantBytes; read, the decrypted
+        // bytes become a Variant, validated as any decoded variant is.
+        private async Task<object> TransformAvroVariant(RuleContext ctx, object fieldValue)
+        {
+            byte[] metadata;
+            byte[] value;
+            if (fieldValue is Variant variant)
+            {
+                // Read, a Variant here holds ciphertext that happened to pass its check, so its
+                // bytes are taken whole rather than parsed.
+                metadata = variant.MetadataBytes;
+                value = ctx.RuleMode == RuleMode.Write ? variant.StandaloneValueBytes : variant.ValueBytes;
+            }
+            else
+            {
+                var raw = (VariantBytes)fieldValue;
+                metadata = raw.Metadata;
+                value = raw.Value;
+            }
+
+            metadata = (byte[])await transform.Transform(ctx, RuleContext.Type.Bytes, metadata)
+                .ConfigureAwait(false);
+            value = (byte[])await transform.Transform(ctx, RuleContext.Type.Bytes, value)
+                .ConfigureAwait(false);
+            return ctx.RuleMode == RuleMode.Read
+                ? new Variant(value, metadata)
+                : (object)new VariantBytes(metadata, value);
         }
 
         public void Dispose()
