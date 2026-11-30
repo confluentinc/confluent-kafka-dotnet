@@ -1605,8 +1605,12 @@ namespace Confluent.SchemaRegistry.Serdes.UnitTests
         private static JObject WrittenPayload(byte[] bytes) =>
             JObject.Parse(Encoding.UTF8.GetString(new SchemaId(SchemaType.Json).FromBytes(bytes).ToArray()));
 
-        private async Task AssertVariantEncryptionRejected(string profileSchema, string profile,
-            string tag = "PII")
+        private Task AssertVariantEncryptionRejected(string profileSchema, string profile,
+            string tag = "PII") =>
+            AssertEncryptionRejected(profileSchema, profile, RuleContext.Type.Any, tag);
+
+        private async Task AssertEncryptionRejected(string profileSchema, string profile,
+            RuleContext.Type type, string tag = "PII")
         {
             var e = await Assert.ThrowsAnyAsync<Exception>(() => SerializeWithEncryption(
                 VariantSchema(profileSchema), tag, "{\"id\": \"1\", \"profile\": " + profile + "}"));
@@ -1615,7 +1619,16 @@ namespace Confluent.SchemaRegistry.Serdes.UnitTests
             {
                 messages.Add(cause.Message);
             }
-            Assert.Contains(messages, m => m.Contains("Type Any not supported for encryption"));
+            Assert.Contains(messages, m => m.Contains($"Type {type} not supported for encryption"));
+        }
+
+        /// <summary>Writes the profile, checks whether it went out changed, and reads it back.</summary>
+        private async Task AssertProfileRoundTrips(string profileSchema, string profile, bool encrypted)
+        {
+            string message = "{\"id\": \"1\", \"profile\": " + profile + "}";
+            var bytes = await SerializeWithEncryption(VariantSchema(profileSchema), "PII", message);
+            Assert.Equal(encrypted, !JToken.DeepEquals(JObject.Parse(message), WrittenPayload(bytes)));
+            Assert.True(JToken.DeepEquals(JObject.Parse(message), await DeserializeWithEncryption(bytes)));
         }
 
         [Fact]
@@ -1752,6 +1765,73 @@ namespace Confluent.SchemaRegistry.Serdes.UnitTests
             Assert.True(JToken.DeepEquals(JObject.Parse(message), await DeserializeWithEncryption(bytes)));
         }
 
+        [Fact]
+        public async Task FieldEncryptionArrayWithoutItems()
+        {
+            // No items schema is the same as items: {}
+            string schema = "{\"type\": \"array\", \"confluent:tags\": [\"PII\"]}";
+            await AssertVariantEncryptionRejected(schema, "[\"secret\"]");
+            await AssertProfileRoundTrips(schema, "[]", false);
+        }
+
+        [Fact]
+        public async Task FieldEncryptionTupleArray()
+        {
+            // An element is walked against its own schema (here a boolean, which ENCRYPT rejects as
+            // such); one past the tuple has none, so it is Any. Strings are avoided: an encrypted
+            // string cannot go back into a JArray.
+            await AssertEncryptionRejected(
+                "{\"type\": \"array\", \"items\": [{\"type\": \"boolean\"}], \"confluent:tags\": [\"PII\"]}",
+                "[true]", RuleContext.Type.Boolean);
+            await AssertVariantEncryptionRejected(
+                "{\"type\": \"array\", \"items\": [{\"type\": \"null\"}], \"confluent:tags\": [\"PII\"]}",
+                "[null, 42]");
+        }
+
+        [Fact]
+        public async Task FieldEncryptionObjectWithoutProperties()
+        {
+            // No property is declared to walk, so the object is handed over whole, as a Record
+            string schema = "{\"type\": \"object\", \"confluent:tags\": [\"PII\"]}";
+            await AssertEncryptionRejected(schema, "{\"ssn\": \"secret\"}", RuleContext.Type.Record);
+            await AssertProfileRoundTrips(schema, "{}", false);
+        }
+
+        [Fact]
+        public async Task FieldEncryptionMapOfStrings()
+        {
+            await AssertEncryptionRejected(
+                "{\"type\": \"object\", \"additionalProperties\": {\"type\": \"string\"}, \"confluent:tags\": [\"PII\"]}",
+                "{\"k\": \"secret\"}", RuleContext.Type.Record);
+        }
+
+        [Fact]
+        public async Task FieldEncryptionConstraintOnlyArrayConjunct()
+        {
+            // A conjunct with only a constraint is skipped when another declares the items: the
+            // boolean item is reached and rejected as such, not the whole array as Any
+            await AssertEncryptionRejected(
+                "{\"allOf\": [{\"minItems\": 1}, {\"type\": \"array\", \"items\": {\"type\": \"boolean\"}}], "
+                + "\"confluent:tags\": [\"PII\"]}", "[true]", RuleContext.Type.Boolean);
+        }
+
+        [Fact]
+        public async Task FieldEncryptionConstraintOnlyObjectConjunct()
+        {
+            // A conjunct with only a constraint is skipped when another declares the properties.
+            // street carries the tag itself: an object's tag does not reach its properties here.
+            string schemaStr = "{\"type\": \"object\", \"definitions\": {\"Address\": "
+                + "{\"type\": \"object\", \"properties\": {\"street\": {\"type\": \"string\", "
+                + "\"confluent:tags\": [\"PII\"]}}}}, "
+                + "\"properties\": {\"id\": {\"type\": \"string\"}, \"profile\": "
+                + "{\"allOf\": [{\"$ref\": \"#/definitions/Address\"}, {\"required\": [\"street\"]}], "
+                + "\"confluent:tags\": [\"PII\"]}}}";
+            string message = "{\"id\": \"1\", \"profile\": {\"street\": \"secret\"}}";
+            var bytes = await SerializeWithEncryption(schemaStr, "PII", message);
+            Assert.NotEqual("secret", (string)WrittenPayload(bytes)["profile"]["street"]);
+            Assert.True(JToken.DeepEquals(JObject.Parse(message), await DeserializeWithEncryption(bytes)));
+        }
+
         private const string VariantAndStringSchema = "{\"type\": \"object\", \"properties\": {"
             + "\"name\": {\"type\": \"string\"}, \"extra\": {\"confluent:tags\": [\"PII\"]}}}";
 
@@ -1824,6 +1904,20 @@ namespace Confluent.SchemaRegistry.Serdes.UnitTests
             var bytes = await SerializeWithRule(VariantAndStringSchema, rule,
                 "{\"name\": \"awesome\", \"extra\": \"bob\"}");
             var expected = JObject.Parse("{\"name\": \"awesome-suffix\", \"extra\": \"bob\"}");
+            Assert.True(JToken.DeepEquals(expected, WrittenPayload(bytes)));
+            Assert.True(JToken.DeepEquals(expected, await DeserializeJObject(bytes)));
+        }
+
+        [Fact]
+        public async Task CELFieldTransformUntaggedSkipsObjectWithoutProperties()
+        {
+            // The object is handed over whole, as a Record, which CEL_FIELD skips
+            string schemaStr = "{\"type\": \"object\", \"properties\": {"
+                + "\"name\": {\"type\": \"string\"}, \"extra\": {\"type\": \"object\"}}}";
+            var rule = new Rule("testCEL", RuleKind.Transform, RuleMode.Write, "CEL_FIELD", null, null,
+                "value + '-suffix'", null, null, false);
+            var bytes = await SerializeWithRule(schemaStr, rule, "{\"name\": \"awesome\", \"extra\": {\"a\": \"b\"}}");
+            var expected = JObject.Parse("{\"name\": \"awesome-suffix\", \"extra\": {\"a\": \"b\"}}");
             Assert.True(JToken.DeepEquals(expected, WrittenPayload(bytes)));
             Assert.True(JToken.DeepEquals(expected, await DeserializeJObject(bytes)));
         }
