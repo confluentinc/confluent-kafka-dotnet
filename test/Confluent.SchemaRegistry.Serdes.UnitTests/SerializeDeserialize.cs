@@ -24,9 +24,12 @@ using Avro.Specific;
 using Confluent.Kafka;
 using Confluent.Kafka.Examples.AvroSpecific;
 using System;
+using System.Collections;
+using System.IO;
 using System.Linq;
 using Avro;
 using Avro.Generic;
+using Avro.IO;
 using Confluent.SchemaRegistry.Encryption;
 using Confluent.SchemaRegistry.Rules;
 
@@ -1740,6 +1743,259 @@ namespace Confluent.SchemaRegistry.Serdes.UnitTests
             Assert.Equal(user["favorite_color"], result["favorite_color"]);
             Assert.Equal(user["favorite_number"], result["favorite_number"]);
             Assert.True(pic.SequenceEqual((byte[])result["picture"]));
+        }
+
+        private const string VariantRecordSchema =
+            "{\"type\":\"record\",\"name\":\"confluent.type.Variant\",\"logicalType\":\"variant\"," +
+            "\"fields\":[{\"name\":\"metadata\",\"type\":\"bytes\"},{\"name\":\"value\",\"type\":\"bytes\"}]}";
+
+        // The same encoding without the logical type, to read what was written as plain bytes.
+        private const string RawVariantRecordSchema =
+            "{\"type\":\"record\",\"name\":\"RawVariant\"," +
+            "\"fields\":[{\"name\":\"metadata\",\"type\":\"bytes\"},{\"name\":\"value\",\"type\":\"bytes\"}]}";
+
+        private static Rule EncryptRule(string tag) =>
+            new Rule("encryptPII", RuleKind.Transform, RuleMode.WriteRead, "ENCRYPT", new HashSet<string>
+            {
+                tag
+            }, new Dictionary<string, string>
+            {
+                ["encrypt.kek.name"] = "kek1",
+                ["encrypt.kms.type"] = "local-kms",
+                ["encrypt.kms.key.id"] = "mykey"
+            });
+
+        private static string VariantUserSchema(string payloadType) =>
+            "{\"type\":\"record\",\"name\":\"User\",\"namespace\":\"example.avro\",\"fields\":[" +
+            "{\"name\":\"payload\",\"confluent:tags\":[\"PII\"],\"type\":" + payloadType + "}]}";
+
+        /// <summary>
+        ///     Writes the payload into a field tagged PII under an ENCRYPT rule for the given tag,
+        ///     returning the bytes written and a deserializer to read them.
+        /// </summary>
+        private async Task<(byte[], AvroDeserializer<GenericRecord>)> WriteVariantPayload(string payloadType,
+            object payload, string ruleTag)
+        {
+            var schemaStr = VariantUserSchema(payloadType);
+            var schema = new RegisteredSchema("topic-value", 1, 1, schemaStr, SchemaType.Avro, null);
+            schema.RuleSet = new RuleSet(new List<Rule>(), new List<Rule> { EncryptRule(ruleTag) });
+            store[schemaStr] = 1;
+            subjectStore["topic-value"] = new List<RegisteredSchema> { schema };
+            var config = new AvroSerializerConfig
+            {
+                AutoRegisterSchemas = false,
+                UseLatestVersion = true
+            };
+            config.Set("rules.secret", "mysecret");
+            RuleRegistry ruleRegistry = new RuleRegistry();
+            IRuleExecutor ruleExecutor = new FieldEncryptionExecutor(dekRegistryClient, clock);
+            ruleRegistry.RegisterExecutor(ruleExecutor);
+            var serializer = new AvroSerializer<GenericRecord>(schemaRegistryClient, config, ruleRegistry);
+            var deserializer = new AvroDeserializer<GenericRecord>(schemaRegistryClient, null, ruleRegistry);
+
+            var user = new GenericRecord((RecordSchema)Avro.Schema.Parse(schemaStr));
+            user.Add("payload", payload);
+            var bytes = await serializer.SerializeAsync(user, new SerializationContext(MessageComponentType.Value, testTopic, new Headers()));
+            return (bytes, deserializer);
+        }
+
+        /// <summary>As <see cref="WriteVariantPayload" />, returning the payload read back too.</summary>
+        private async Task<(byte[], object)> SerializeVariantPayload(string payloadType, object payload,
+            string ruleTag)
+        {
+            var (bytes, deserializer) = await WriteVariantPayload(payloadType, payload, ruleTag);
+            var result = await deserializer.DeserializeAsync(bytes, false, new SerializationContext(MessageComponentType.Value, testTopic, new Headers()));
+            return (bytes, result["payload"]);
+        }
+
+        /// <summary>The payload as written, read against the plain record.</summary>
+        private static object ReadRawPayload(string rawPayloadType, byte[] bytes)
+        {
+            var rawSchema = Avro.Schema.Parse(
+                "{\"type\":\"record\",\"name\":\"RawUser\",\"fields\":[{\"name\":\"payload\",\"type\":" + rawPayloadType + "}]}");
+            var reader = new GenericDatumReader<GenericRecord>(rawSchema, rawSchema);
+            var avroBytes = new SchemaId(SchemaType.Avro).FromBytes(bytes).ToArray();
+            return reader.Read(null, new BinaryDecoder(new MemoryStream(avroBytes)))["payload"];
+        }
+
+        private static void AssertEncrypted(Variant expected, object raw)
+        {
+            var record = Assert.IsType<GenericRecord>(raw);
+            Assert.False(expected.MetadataBytes.SequenceEqual((byte[])record["metadata"]));
+            Assert.False(expected.StandaloneValueBytes.SequenceEqual((byte[])record["value"]));
+        }
+
+        private static void AssertSameVariant(Variant expected, object actual)
+        {
+            var variant = Assert.IsType<Variant>(actual);
+            Assert.Equal(expected.MetadataBytes, variant.MetadataBytes);
+            Assert.Equal(expected.StandaloneValueBytes, variant.StandaloneValueBytes);
+        }
+
+        [Fact]
+        public async Task GenericRecordFieldEncryptionVariant()
+        {
+            var variant = Variant.ParseJson("{\"ssn\":\"123-45-6789\"}");
+            var (bytes, result) = await SerializeVariantPayload(VariantRecordSchema, variant, "PII");
+            AssertEncrypted(variant, ReadRawPayload(RawVariantRecordSchema, bytes));
+            AssertSameVariant(variant, result);
+        }
+
+        [Fact]
+        public async Task GenericRecordFieldEncryptionVariantInUnion()
+        {
+            var variant = Variant.ParseJson("{\"ssn\":\"123-45-6789\"}");
+            var (bytes, result) = await SerializeVariantPayload(
+                "[\"null\",\"string\"," + VariantRecordSchema + "]", variant, "PII");
+            AssertEncrypted(variant, ReadRawPayload("[\"null\",\"string\"," + RawVariantRecordSchema + "]", bytes));
+            AssertSameVariant(variant, result);
+        }
+
+        [Fact]
+        public async Task GenericRecordFieldEncryptionVariantArray()
+        {
+            var variants = new List<Variant>
+            {
+                Variant.ParseJson("{\"ssn\":\"123-45-6789\"}"),
+                Variant.ParseJson("\"secret\"")
+            };
+            var (bytes, result) = await SerializeVariantPayload(
+                "{\"type\":\"array\",\"items\":" + VariantRecordSchema + "}", variants, "PII");
+            var raw = (IList)ReadRawPayload("{\"type\":\"array\",\"items\":" + RawVariantRecordSchema + "}", bytes);
+            var read = (IList)result;
+            Assert.Equal(2, raw.Count);
+            Assert.Equal(2, read.Count);
+            for (int i = 0; i < variants.Count; i++)
+            {
+                AssertEncrypted(variants[i], raw[i]);
+                AssertSameVariant(variants[i], read[i]);
+            }
+        }
+
+        [Fact]
+        public async Task GenericRecordFieldEncryptionVariantMap()
+        {
+            var variants = new Dictionary<string, Variant>
+            {
+                ["a"] = Variant.ParseJson("{\"ssn\":\"123-45-6789\"}"),
+                ["b"] = Variant.ParseJson("\"secret\"")
+            };
+            var (bytes, result) = await SerializeVariantPayload(
+                "{\"type\":\"map\",\"values\":" + VariantRecordSchema + "}", variants, "PII");
+            var raw = (IDictionary)ReadRawPayload("{\"type\":\"map\",\"values\":" + RawVariantRecordSchema + "}", bytes);
+            var read = (IDictionary)result;
+            Assert.Equal(2, raw.Count);
+            Assert.Equal(2, read.Count);
+            foreach (var entry in variants)
+            {
+                AssertEncrypted(entry.Value, raw[entry.Key]);
+                AssertSameVariant(entry.Value, read[entry.Key]);
+            }
+        }
+
+        [Fact]
+        public async Task GenericRecordFieldEncryptionInvalidVariant()
+        {
+            // Metadata version 0 is not a valid variant, and still is not once decrypted
+            var invalid = new VariantBytes(new byte[] { 0, 0, 0 }, new byte[] { 0 });
+            var (bytes, deserializer) = await WriteVariantPayload(VariantRecordSchema, invalid, "PII");
+            var e = await Assert.ThrowsAnyAsync<Exception>(() => deserializer.DeserializeAsync(bytes, false,
+                new SerializationContext(MessageComponentType.Value, testTopic, new Headers())));
+            var messages = new List<string>();
+            for (Exception cause = e; cause != null; cause = cause.InnerException)
+            {
+                Assert.False(cause is RuleConditionException);
+                messages.Add(cause.GetType().Name + ": " + cause.Message);
+            }
+            Assert.Contains("VariantException: unsupported variant metadata version: 0", messages);
+        }
+
+        [Fact]
+        public async Task GenericRecordFieldEncryptionVariantWithMigration()
+        {
+            var rule1To2 = "$merge([$sift($, function($v, $k) {$k != 'name'}), {'full_name': $.'name'}])";
+            var rule2To1 = "$merge([$sift($, function($v, $k) {$k != 'full_name'}), {'name': $.'full_name'}])";
+            string UserSchema(string nameField) =>
+                "{\"type\":\"record\",\"name\":\"User\",\"namespace\":\"example.avro\",\"fields\":[" +
+                "{\"name\":\"" + nameField + "\",\"type\":\"string\"}," +
+                "{\"name\":\"payload\",\"confluent:tags\":[\"PII\"],\"type\":" + VariantRecordSchema + "}]}";
+
+            var schemaStr = UserSchema("name");
+            var schema = new RegisteredSchema("topic-value", 1, 1, schemaStr, SchemaType.Avro, null);
+            schema.Metadata = new Metadata(null,
+                new Dictionary<string, string> { { "application.version", "1" } }, new HashSet<string>());
+            schema.RuleSet = new RuleSet(new List<Rule>(), new List<Rule> { EncryptRule("PII") });
+            var newSchemaStr = UserSchema("full_name");
+            var newSchema = new RegisteredSchema("topic-value", 2, 2, newSchemaStr, SchemaType.Avro, null);
+            newSchema.Metadata = new Metadata(null,
+                new Dictionary<string, string> { { "application.version", "2" } }, new HashSet<string>());
+            newSchema.RuleSet = new RuleSet(
+                new List<Rule>
+                {
+                    new Rule("upgrade", RuleKind.Transform, RuleMode.Upgrade, "JSONATA", null,
+                        null, rule1To2, null, null, false),
+                    new Rule("downgrade", RuleKind.Transform, RuleMode.Downgrade, "JSONATA", null,
+                        null, rule2To1, null, null, false)
+                },
+                new List<Rule> { EncryptRule("PII") });
+            store[schemaStr] = 1;
+            store[newSchemaStr] = 2;
+            subjectStore["topic-value"] = new List<RegisteredSchema> { schema, newSchema };
+
+            // Separate executors: the serializer and the deserializer each configure their own.
+            RuleRegistry NewRuleRegistry()
+            {
+                RuleRegistry ruleRegistry = new RuleRegistry();
+                ruleRegistry.RegisterExecutor(new FieldEncryptionExecutor(dekRegistryClient, clock));
+                ruleRegistry.RegisterExecutor(new JsonataExecutor());
+                return ruleRegistry;
+            }
+            var config = new AvroSerializerConfig
+            {
+                AutoRegisterSchemas = false,
+                UseLatestVersion = false,
+                UseLatestWithMetadata = new Dictionary<string, string> { { "application.version", "1" } }
+            };
+            config.Set("rules.secret", "mysecret");
+            var serializer = new AvroSerializer<GenericRecord>(schemaRegistryClient, config, NewRuleRegistry());
+            var deserConfig = new AvroDeserializerConfig
+            {
+                UseLatestVersion = false,
+                UseLatestWithMetadata = new Dictionary<string, string> { { "application.version", "2" } }
+            };
+            deserConfig.Set("rules.secret", "mysecret");
+            var deserializer = new AvroDeserializer<GenericRecord>(schemaRegistryClient, deserConfig, NewRuleRegistry());
+
+            var variant = Variant.ParseJson("{\"ssn\":\"123-45-6789\"}");
+            var user = new GenericRecord((RecordSchema)Avro.Schema.Parse(schemaStr));
+            user.Add("name", "awesome");
+            user.Add("payload", variant);
+
+            Headers headers = new Headers();
+            var bytes = await serializer.SerializeAsync(user, new SerializationContext(MessageComponentType.Value, testTopic, headers));
+            var rawUser = Avro.Schema.Parse(
+                "{\"type\":\"record\",\"name\":\"RawUser\",\"fields\":[{\"name\":\"name\",\"type\":\"string\"}," +
+                "{\"name\":\"payload\",\"type\":" + RawVariantRecordSchema + "}]}");
+            var raw = new GenericDatumReader<GenericRecord>(rawUser, rawUser).Read(null,
+                new BinaryDecoder(new MemoryStream(new SchemaId(SchemaType.Avro).FromBytes(bytes).ToArray())));
+            AssertEncrypted(variant, raw["payload"]);
+
+            // Read as version 2: decoded, upgraded by the migration rule, then decrypted.
+            var result = await deserializer.DeserializeAsync(bytes, false, new SerializationContext(MessageComponentType.Value, testTopic, headers));
+            Assert.Equal("awesome", result["full_name"]);
+            AssertSameVariant(variant, result["payload"]);
+        }
+
+        [Fact]
+        public async Task GenericRecordFieldEncryptionVariantOtherTag()
+        {
+            // No rule matches the field, so the variant is written and read as without one.
+            var variant = Variant.ParseJson("{\"ssn\":\"123-45-6789\"}");
+            var (bytes, result) = await SerializeVariantPayload(VariantRecordSchema, variant, "PII2");
+            var raw = Assert.IsType<GenericRecord>(ReadRawPayload(RawVariantRecordSchema, bytes));
+            Assert.Equal(variant.MetadataBytes, (byte[])raw["metadata"]);
+            Assert.Equal(variant.StandaloneValueBytes, (byte[])raw["value"]);
+            AssertSameVariant(variant, result);
         }
 
         [Fact]
