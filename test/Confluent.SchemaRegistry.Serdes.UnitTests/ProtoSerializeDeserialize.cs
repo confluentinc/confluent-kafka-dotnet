@@ -599,17 +599,17 @@ namespace Confluent.SchemaRegistry.Serdes.UnitTests
         ///     Writes the message with a PII ENCRYPT rule, returning the bytes written and the
         ///     message read back.
         /// </summary>
-        private async Task<(byte[], T)> SerializeWithVariantEncryption<T>(string schemaStr, T message)
+        private async Task<(byte[], T)> SerializeWithVariantEncryption<T>(string schemaStr, T message,
+            bool tagged = true)
             where T : class, IMessage<T>, new()
         {
             var schema = new RegisteredSchema("topic-value", 1, 1, schemaStr, SchemaType.Protobuf, null);
             schema.RuleSet = new RuleSet(new List<Rule>(),
                 new List<Rule>
                 {
-                    new Rule("encryptPII", RuleKind.Transform, RuleMode.WriteRead, "ENCRYPT", new HashSet<string>
-                    {
-                        "PII"
-                    }, new Dictionary<string, string>
+                    // Untagged, the rule applies to every field.
+                    new Rule("encryptPII", RuleKind.Transform, RuleMode.WriteRead, "ENCRYPT",
+                        tagged ? new HashSet<string> { "PII" } : null, new Dictionary<string, string>
                     {
                         ["encrypt.kek.name"] = "kek1",
                         ["encrypt.kms.type"] = "local-kms",
@@ -682,6 +682,111 @@ namespace Confluent.SchemaRegistry.Serdes.UnitTests
                 Assert.NotEqual(entry.Value.Value, raw.ByKey[entry.Key].Value);
             }
             Assert.Equal(message, result);
+        }
+
+        private const string ParityPlainSchema = @"syntax = ""proto3"";
+            import ""confluent/meta.proto"";
+            import ""confluent/type/variant.proto"";
+
+            package parity;
+
+            message ParityPlain {
+                .confluent.type.Variant data = 3;
+                string plain = 4;
+            }";
+
+        [Fact]
+        public async Task FieldEncryptionUntaggedVariant()
+        {
+            var message = new ParityPlain { Data = NewPbVariant("{\"ssn\":\"123-45-6789\"}"), Plain = "hi" };
+            var (bytes, result) = await SerializeWithVariantEncryption(ParityPlainSchema, message, tagged: false);
+
+            // The string is encrypted too; the variant's metadata and value each are
+            var raw = ParityPlain.Parser.ParseFrom(new SchemaId(SchemaType.Protobuf).FromBytes(bytes).ToArray());
+            Assert.NotEqual("hi", raw.Plain);
+            Assert.NotEqual(message.Data.Metadata, raw.Data.Metadata);
+            Assert.NotEqual(message.Data.Value, raw.Data.Value);
+            Assert.Equal(message, result);
+        }
+
+        [Fact]
+        public async Task FieldEncryptionUntaggedRepeatedVariant()
+        {
+            string schemaStr = VariantContainersImports + @"
+            message VariantList {
+                repeated .confluent.type.Variant items = 1;
+            }";
+            var message = new VariantList();
+            message.Items.Add(NewPbVariant("{\"ssn\":\"123-45-6789\"}"));
+            message.Items.Add(NewPbVariant("\"secret\""));
+
+            var (bytes, result) = await SerializeWithVariantEncryption(schemaStr, message, tagged: false);
+
+            var raw = VariantList.Parser.ParseFrom(new SchemaId(SchemaType.Protobuf).FromBytes(bytes).ToArray());
+            Assert.Equal(2, raw.Items.Count);
+            for (int i = 0; i < raw.Items.Count; i++)
+            {
+                Assert.NotEqual(message.Items[i].Metadata, raw.Items[i].Metadata);
+                Assert.NotEqual(message.Items[i].Value, raw.Items[i].Value);
+            }
+            Assert.Equal(message, result);
+        }
+
+        [Fact]
+        public async Task FieldEncryptionUntaggedMapOfVariant()
+        {
+            string schemaStr = VariantContainersImports + @"
+            message VariantMap {
+                map<string, .confluent.type.Variant> by_key = 1;
+            }";
+            var message = new VariantMap();
+            message.ByKey["a"] = NewPbVariant("{\"ssn\":\"123-45-6789\"}");
+            message.ByKey["b"] = NewPbVariant("\"secret\"");
+
+            var (bytes, result) = await SerializeWithVariantEncryption(schemaStr, message, tagged: false);
+
+            var raw = VariantMap.Parser.ParseFrom(new SchemaId(SchemaType.Protobuf).FromBytes(bytes).ToArray());
+            Assert.Equal(2, raw.ByKey.Count);
+            foreach (var entry in message.ByKey)
+            {
+                Assert.NotEqual(entry.Value.Metadata, raw.ByKey[entry.Key].Metadata);
+                Assert.NotEqual(entry.Value.Value, raw.ByKey[entry.Key].Value);
+            }
+            Assert.Equal(message, result);
+        }
+
+        [Fact]
+        public async Task CELFieldTransformUntaggedVariant()
+        {
+            // CEL_FIELD hands the variant back as is, so the walk reaches its inner bytes
+            string schemaStr = VariantContainersImports + @"
+            message VariantOnly {
+                .confluent.type.Variant data = 1;
+            }";
+            var schema = new RegisteredSchema("topic-value", 1, 1, schemaStr, SchemaType.Protobuf, null);
+            schema.RuleSet = new RuleSet(new List<Rule>(),
+                new List<Rule>
+                {
+                    new Rule("testCEL", RuleKind.Transform, RuleMode.Write, "CEL_FIELD", null, null,
+                        "typeName == 'BYTES' && name == 'value' ? b'\\x0c\\x05' : value", null, null, false)
+                }
+            );
+            store[schemaStr] = 1;
+            subjectStore["topic-value"] = new List<RegisteredSchema> { schema };
+            var config = new ProtobufSerializerConfig
+            {
+                AutoRegisterSchemas = false,
+                UseLatestVersion = true
+            };
+            var serializer = new ProtobufSerializer<VariantOnly>(schemaRegistryClient, config);
+            var deserializer = new ProtobufDeserializer<VariantOnly>(schemaRegistryClient, null);
+
+            var message = new VariantOnly { Data = NewPbVariant("{\"ssn\":\"123-45-6789\"}") };
+            var bytes = await serializer.SerializeAsync(message, new SerializationContext(MessageComponentType.Value, testTopic));
+            var result = await deserializer.DeserializeAsync(bytes, false, new SerializationContext(MessageComponentType.Value, testTopic));
+
+            Assert.Equal(message.Data.Metadata, result.Data.Metadata);
+            Assert.Equal(ByteString.CopyFrom(0x0c, 0x05), result.Data.Value);
         }
 
         [Fact]

@@ -1571,10 +1571,9 @@ namespace Confluent.SchemaRegistry.Serdes.UnitTests
             schema.RuleSet = new RuleSet(new List<Rule>(),
                 new List<Rule>
                 {
-                    new Rule("encryptPII", RuleKind.Transform, RuleMode.WriteRead, "ENCRYPT", new HashSet<string>
-                    {
-                        tag
-                    }, new Dictionary<string, string>
+                    // A null tag gives a rule with no tags, which applies to every field.
+                    new Rule("encryptPII", RuleKind.Transform, RuleMode.WriteRead, "ENCRYPT",
+                        tag == null ? null : new HashSet<string> { tag }, new Dictionary<string, string>
                     {
                         ["encrypt.kek.name"] = "kek1",
                         ["encrypt.kms.type"] = "local-kms",
@@ -1606,10 +1605,11 @@ namespace Confluent.SchemaRegistry.Serdes.UnitTests
         private static JObject WrittenPayload(byte[] bytes) =>
             JObject.Parse(Encoding.UTF8.GetString(new SchemaId(SchemaType.Json).FromBytes(bytes).ToArray()));
 
-        private async Task AssertVariantEncryptionRejected(string profileSchema, string profile)
+        private async Task AssertVariantEncryptionRejected(string profileSchema, string profile,
+            string tag = "PII")
         {
             var e = await Assert.ThrowsAnyAsync<Exception>(() => SerializeWithEncryption(
-                VariantSchema(profileSchema), "PII", "{\"id\": \"1\", \"profile\": " + profile + "}"));
+                VariantSchema(profileSchema), tag, "{\"id\": \"1\", \"profile\": " + profile + "}"));
             var messages = new List<string>();
             for (Exception cause = e; cause != null; cause = cause.InnerException)
             {
@@ -1622,6 +1622,12 @@ namespace Confluent.SchemaRegistry.Serdes.UnitTests
         public async Task FieldEncryptionVariant()
         {
             await AssertVariantEncryptionRejected("{\"confluent:tags\": [\"PII\"]}", "{\"name\": \"alice\"}");
+        }
+
+        [Fact]
+        public async Task FieldEncryptionUntaggedVariant()
+        {
+            await AssertVariantEncryptionRejected("{}", "{\"name\": \"alice\"}", null);
         }
 
         [Fact]

@@ -1754,11 +1754,10 @@ namespace Confluent.SchemaRegistry.Serdes.UnitTests
             "{\"type\":\"record\",\"name\":\"RawVariant\"," +
             "\"fields\":[{\"name\":\"metadata\",\"type\":\"bytes\"},{\"name\":\"value\",\"type\":\"bytes\"}]}";
 
+        // A null tag gives a rule with no tags, which applies to every field.
         private static Rule EncryptRule(string tag) =>
-            new Rule("encryptPII", RuleKind.Transform, RuleMode.WriteRead, "ENCRYPT", new HashSet<string>
-            {
-                tag
-            }, new Dictionary<string, string>
+            new Rule("encryptPII", RuleKind.Transform, RuleMode.WriteRead, "ENCRYPT",
+                tag == null ? null : new HashSet<string> { tag }, new Dictionary<string, string>
             {
                 ["encrypt.kek.name"] = "kek1",
                 ["encrypt.kms.type"] = "local-kms",
@@ -2053,6 +2052,67 @@ namespace Confluent.SchemaRegistry.Serdes.UnitTests
             var e = await Assert.ThrowsAsync<AvroException>(() => serializer.SerializeAsync(holder,
                 new SerializationContext(MessageComponentType.Value, testTopic)));
             Assert.Equal(SpecificVariantWriteError, e.Message);
+        }
+
+        [Fact]
+        public async Task GenericRecordFieldEncryptionUntaggedVariant()
+        {
+            var variant = Variant.ParseJson("{\"ssn\":\"123-45-6789\"}");
+            var (bytes, result) = await SerializeVariantPayload(VariantRecordSchema, variant, null);
+            AssertEncrypted(variant, ReadRawPayload(RawVariantRecordSchema, bytes));
+            AssertSameVariant(variant, result);
+        }
+
+        [Fact]
+        public async Task GenericRecordFieldEncryptionUntaggedVariantInUnion()
+        {
+            var variant = Variant.ParseJson("{\"ssn\":\"123-45-6789\"}");
+            var (bytes, result) = await SerializeVariantPayload(
+                "[\"null\",\"string\"," + VariantRecordSchema + "]", variant, null);
+            AssertEncrypted(variant, ReadRawPayload("[\"null\",\"string\"," + RawVariantRecordSchema + "]", bytes));
+            AssertSameVariant(variant, result);
+        }
+
+        [Fact]
+        public async Task GenericRecordFieldEncryptionUntaggedVariantArray()
+        {
+            var variants = new List<Variant>
+            {
+                Variant.ParseJson("{\"ssn\":\"123-45-6789\"}"),
+                Variant.ParseJson("\"secret\"")
+            };
+            var (bytes, result) = await SerializeVariantPayload(
+                "{\"type\":\"array\",\"items\":" + VariantRecordSchema + "}", variants, null);
+            var raw = (IList)ReadRawPayload("{\"type\":\"array\",\"items\":" + RawVariantRecordSchema + "}", bytes);
+            var read = (IList)result;
+            Assert.Equal(2, raw.Count);
+            Assert.Equal(2, read.Count);
+            for (int i = 0; i < variants.Count; i++)
+            {
+                AssertEncrypted(variants[i], raw[i]);
+                AssertSameVariant(variants[i], read[i]);
+            }
+        }
+
+        [Fact]
+        public async Task GenericRecordFieldEncryptionUntaggedVariantMap()
+        {
+            var variants = new Dictionary<string, Variant>
+            {
+                ["a"] = Variant.ParseJson("{\"ssn\":\"123-45-6789\"}"),
+                ["b"] = Variant.ParseJson("\"secret\"")
+            };
+            var (bytes, result) = await SerializeVariantPayload(
+                "{\"type\":\"map\",\"values\":" + VariantRecordSchema + "}", variants, null);
+            var raw = (IDictionary)ReadRawPayload("{\"type\":\"map\",\"values\":" + RawVariantRecordSchema + "}", bytes);
+            var read = (IDictionary)result;
+            Assert.Equal(2, raw.Count);
+            Assert.Equal(2, read.Count);
+            foreach (var entry in variants)
+            {
+                AssertEncrypted(entry.Value, raw[entry.Key]);
+                AssertSameVariant(entry.Value, read[entry.Key]);
+            }
         }
 
         [Fact]
