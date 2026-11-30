@@ -1712,6 +1712,82 @@ namespace Confluent.SchemaRegistry.Serdes.UnitTests
             Assert.True(JToken.DeepEquals(JObject.Parse(message), await DeserializeWithEncryption(bytes)));
         }
 
+        private const string VariantAndStringSchema = "{\"type\": \"object\", \"properties\": {"
+            + "\"name\": {\"type\": \"string\"}, \"extra\": {\"confluent:tags\": [\"PII\"]}}}";
+
+        /// <summary>Writes the message under one CEL or CEL_FIELD rule, returning the bytes written.</summary>
+        private async Task<byte[]> SerializeWithRule(string schemaStr, Rule rule, string message)
+        {
+            var schema = new RegisteredSchema("topic-value", 1, 1, schemaStr, SchemaType.Json, null);
+            schema.RuleSet = new RuleSet(new List<Rule>(), new List<Rule> { rule });
+            store[schemaStr] = 1;
+            subjectStore["topic-value"] = new List<RegisteredSchema> { schema };
+            var config = new JsonSerializerConfig
+            {
+                AutoRegisterSchemas = false,
+                UseLatestVersion = true
+            };
+            var serializer = new JsonSerializer<JObject>(schemaRegistryClient, config);
+            return await serializer.SerializeAsync(JObject.Parse(message),
+                new SerializationContext(MessageComponentType.Value, testTopic, new Headers()));
+        }
+
+        private async Task<JObject> DeserializeJObject(byte[] bytes)
+        {
+            var deserializer = new JsonDeserializer<JObject>(schemaRegistryClient);
+            return await deserializer.DeserializeAsync(bytes, false,
+                new SerializationContext(MessageComponentType.Value, testTopic, new Headers()));
+        }
+
+        [Fact]
+        public async Task CELFieldTransformVariantUnchanged()
+        {
+            // The expression would fail on an object if it ran: an Any field is skipped
+            var rule = new Rule("testCEL", RuleKind.Transform, RuleMode.Write, "CEL_FIELD",
+                new HashSet<string> { "PII" }, null, "value + '-suffix'", null, null, false);
+            foreach (string extra in new[] { "{\"name\": \"bob\"}", "\"bob\"", "42" })
+            {
+                string message = "{\"name\": \"awesome\", \"extra\": " + extra + "}";
+                var bytes = await SerializeWithRule(VariantAndStringSchema, rule, message);
+                Assert.True(JToken.DeepEquals(JObject.Parse(message), WrittenPayload(bytes)));
+                Assert.True(JToken.DeepEquals(JObject.Parse(message), await DeserializeJObject(bytes)));
+            }
+        }
+
+        [Fact]
+        public async Task CELFieldConditionVariantSkipped()
+        {
+            // An Any field is skipped, not evaluated, so a condition that is false for it passes
+            var rule = new Rule("testCEL", RuleKind.Condition, RuleMode.Write, "CEL_FIELD",
+                new HashSet<string> { "PII" }, null, "value == 'never'", null, null, false);
+            foreach (string extra in new[] { "{\"name\": \"bob\"}", "\"bob\"", "42" })
+            {
+                string message = "{\"name\": \"awesome\", \"extra\": " + extra + "}";
+                var bytes = await SerializeWithRule(VariantAndStringSchema, rule, message);
+                Assert.True(JToken.DeepEquals(JObject.Parse(message), await DeserializeJObject(bytes)));
+            }
+
+            // The same rule on a tagged string field is evaluated, and fails the write
+            string taggedString = "{\"type\": \"object\", \"properties\": {"
+                + "\"extra\": {\"type\": \"string\", \"confluent:tags\": [\"PII\"]}}}";
+            var e = await Assert.ThrowsAnyAsync<Exception>(() => SerializeWithRule(taggedString, rule,
+                "{\"extra\": \"bob\"}"));
+            Assert.IsType<RuleConditionException>(e.InnerException);
+        }
+
+        [Fact]
+        public async Task CELFieldTransformUntaggedSkipsVariant()
+        {
+            // The string field is transformed; the {} field holding a string is not
+            var rule = new Rule("testCEL", RuleKind.Transform, RuleMode.Write, "CEL_FIELD", null, null,
+                "value + '-suffix'", null, null, false);
+            var bytes = await SerializeWithRule(VariantAndStringSchema, rule,
+                "{\"name\": \"awesome\", \"extra\": \"bob\"}");
+            var expected = JObject.Parse("{\"name\": \"awesome-suffix\", \"extra\": \"bob\"}");
+            Assert.True(JToken.DeepEquals(expected, WrittenPayload(bytes)));
+            Assert.True(JToken.DeepEquals(expected, await DeserializeJObject(bytes)));
+        }
+
         [Fact]
         public async Task PayloadEncryption()
         {

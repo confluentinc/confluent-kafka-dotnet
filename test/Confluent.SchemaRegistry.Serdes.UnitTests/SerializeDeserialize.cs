@@ -1986,6 +1986,75 @@ namespace Confluent.SchemaRegistry.Serdes.UnitTests
             AssertSameVariant(variant, result["payload"]);
         }
 
+        /// <summary>Specific serdes for VariantHolder against a registered schema with the given tags and rules.</summary>
+        private (AvroSerializer<VariantHolder>, AvroDeserializer<VariantHolder>) VariantHolderSerdes(
+            string taggedField, RuleSet ruleSet)
+        {
+            var schemaStr = VariantHolder._SCHEMA.ToString();
+            var schema = new RegisteredSchema("topic-value", 1, 1, schemaStr, SchemaType.Avro, null);
+            schema.Metadata = new Metadata(new Dictionary<string, ISet<string>>
+                {
+                    ["Confluent.Kafka.Examples.AvroSpecific.VariantHolder." + taggedField] = new HashSet<string> { "PII" }
+                }, new Dictionary<string, string>(), new HashSet<string>()
+            );
+            schema.RuleSet = ruleSet;
+            store[schemaStr] = 1;
+            subjectStore["topic-value"] = new List<RegisteredSchema> { schema };
+            var config = new AvroSerializerConfig
+            {
+                AutoRegisterSchemas = false,
+                UseLatestVersion = true
+            };
+            config.Set("rules.secret", "mysecret");
+            RuleRegistry ruleRegistry = new RuleRegistry();
+            ruleRegistry.RegisterExecutor(new FieldEncryptionExecutor(dekRegistryClient, clock));
+            return (new AvroSerializer<VariantHolder>(schemaRegistryClient, config, ruleRegistry),
+                new AvroDeserializer<VariantHolder>(schemaRegistryClient, null, ruleRegistry));
+        }
+
+        [Fact]
+        public async Task SpecificRecordFieldEncryptionVariantFails()
+        {
+            // A specific record's Variant property cannot hold the encrypted bytes, so the write fails
+            var (serializer, _) = VariantHolderSerdes("data",
+                new RuleSet(new List<Rule>(), new List<Rule> { EncryptRule("PII") }));
+            var variant = Variant.ParseJson("{\"ssn\":\"123-45-6789\"}");
+            var holder = new VariantHolder { name = "awesome", data = variant };
+
+            var e = await Assert.ThrowsAnyAsync<Exception>(() => serializer.SerializeAsync(holder,
+                new SerializationContext(MessageComponentType.Value, testTopic, new Headers())));
+            Assert.IsType<InvalidCastException>(e);
+            Assert.Contains("VariantBytes", e.Message);
+            Assert.Same(variant, holder.data);
+        }
+
+        // Apache.Avro's specific writer encodes the variant's base record as a specific record and
+        // refuses the GenericRecord the logical type gives it, so a VariantHolder is never written.
+        private const string SpecificVariantWriteError = "Record object is not derived from ISpecificRecord in field data";
+
+        [Fact]
+        public async Task SpecificRecordFieldEncryptionNextToVariantCannotBeWritten()
+        {
+            var (serializer, _) = VariantHolderSerdes("name",
+                new RuleSet(new List<Rule>(), new List<Rule> { EncryptRule("PII") }));
+            var holder = new VariantHolder { name = "awesome", data = Variant.ParseJson("{\"ssn\":\"123-45-6789\"}") };
+
+            var e = await Assert.ThrowsAsync<AvroException>(() => serializer.SerializeAsync(holder,
+                new SerializationContext(MessageComponentType.Value, testTopic, new Headers())));
+            Assert.Equal(SpecificVariantWriteError, e.Message);
+        }
+
+        [Fact]
+        public async Task SpecificRecordVariantNoRulesCannotBeWritten()
+        {
+            var serializer = new AvroSerializer<VariantHolder>(schemaRegistryClient);
+            var holder = new VariantHolder { name = "awesome", data = Variant.ParseJson("{\"ssn\":\"123-45-6789\"}") };
+
+            var e = await Assert.ThrowsAsync<AvroException>(() => serializer.SerializeAsync(holder,
+                new SerializationContext(MessageComponentType.Value, testTopic)));
+            Assert.Equal(SpecificVariantWriteError, e.Message);
+        }
+
         [Fact]
         public async Task GenericRecordFieldEncryptionVariantOtherTag()
         {
