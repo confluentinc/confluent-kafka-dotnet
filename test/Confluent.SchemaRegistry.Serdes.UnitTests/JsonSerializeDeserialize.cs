@@ -1712,6 +1712,40 @@ namespace Confluent.SchemaRegistry.Serdes.UnitTests
             Assert.True(JToken.DeepEquals(JObject.Parse(message), await DeserializeWithEncryption(bytes)));
         }
 
+        [Fact]
+        public async Task FieldEncryptionMinLengthVariant()
+        {
+            // Value constraints alone leave the field untyped, so it is rejected
+            await AssertVariantEncryptionRejected("{\"minLength\": 3, \"confluent:tags\": [\"PII\"]}", "\"secret\"");
+        }
+
+        [Fact]
+        public async Task FieldEncryptionMinItemsVariant()
+        {
+            await AssertVariantEncryptionRejected("{\"minItems\": 1, \"confluent:tags\": [\"PII\"]}", "[\"secret\"]");
+        }
+
+        [Fact]
+        public async Task FieldEncryptionTypelessContainer()
+        {
+            // Properties make a schema typed: its tagged string property is encrypted
+            string message = "{\"id\": \"1\", \"profile\": {\"name\": \"secret\"}}";
+            var bytes = await SerializeWithEncryption(VariantSchema(
+                "{\"properties\": {\"name\": {\"type\": \"string\", \"confluent:tags\": [\"PII\"]}}}"), "PII", message);
+            Assert.NotEqual("secret", (string)WrittenPayload(bytes)["profile"]["name"]);
+            Assert.True(JToken.DeepEquals(JObject.Parse(message), await DeserializeWithEncryption(bytes)));
+        }
+
+        [Fact]
+        public async Task FieldEncryptionValueConstrainedConjunct()
+        {
+            string message = "{\"id\": \"1\", \"profile\": \"secret\"}";
+            var bytes = await SerializeWithEncryption(VariantSchema(
+                "{\"allOf\": [{\"minLength\": 3}, {\"type\": \"string\"}], \"confluent:tags\": [\"PII\"]}"), "PII", message);
+            Assert.NotEqual("secret", (string)WrittenPayload(bytes)["profile"]);
+            Assert.True(JToken.DeepEquals(JObject.Parse(message), await DeserializeWithEncryption(bytes)));
+        }
+
         private const string VariantAndStringSchema = "{\"type\": \"object\", \"properties\": {"
             + "\"name\": {\"type\": \"string\"}, \"extra\": {\"confluent:tags\": [\"PII\"]}}}";
 

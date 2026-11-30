@@ -54,7 +54,7 @@ namespace Confluent.SchemaRegistry.Serdes
             RuleContext.FieldContext fieldContext = ctx.CurrentField();
             if (fieldContext != null)
             {
-                fieldContext.Type = IsEmpty(schema) ? RuleContext.Type.Any : GetType(effectiveType);
+                fieldContext.Type = IsUntyped(schema) ? RuleContext.Type.Any : GetType(effectiveType);
             }
 
             // Only enter this block if effectiveType has multiple flags (needs resolution)
@@ -97,12 +97,12 @@ namespace Confluent.SchemaRegistry.Serdes
             {
                 if (schema.AllOf.Count > 0)
                 {
-                    // An empty conjunct adds no constraint, so it is skipped when another conjunct gives a
-                    // concrete type; otherwise it is walked, and the field is treated as a variant.
+                    // An untyped conjunct gives no type, so it is skipped when another conjunct gives a
+                    // concrete one; otherwise it is walked, and the field is treated as a variant.
                     bool typed = schema.AllOf.Any(s => IsConcrete(ResolveReferences(s)));
                     foreach (JsonSchema subschema in schema.AllOf)
                     {
-                        if (typed && IsEmpty(ResolveReferences(subschema)))
+                        if (typed && IsUntyped(ResolveReferences(subschema)))
                         {
                             continue;
                         }
@@ -187,8 +187,8 @@ namespace Confluent.SchemaRegistry.Serdes
                         case JsonObjectType.Integer:
                         case JsonObjectType.Number:
                         case JsonObjectType.String:
-                        // An empty schema is passed on too, as Type.Any, so an executor can reject it.
-                        case JsonObjectType.None when IsEmpty(schema):
+                        // An untyped schema is passed on too, as Type.Any, so an executor can reject it.
+                        case JsonObjectType.None when IsUntyped(schema):
                             ISet<string> ruleTags = ctx.Rule.Tags ?? new HashSet<string>();
                             ISet<string> intersect = new HashSet<string>(fieldContext.Tags);
                             intersect.IntersectWith(ruleTags);
@@ -591,31 +591,28 @@ namespace Confluent.SchemaRegistry.Serdes
 
         private static RuleContext.Type GetType(JsonSchema rootSchema, JsonSchema schema)
         {
-            return IsEmpty(schema) ? RuleContext.Type.Any : GetType(GetSchemaType(rootSchema, schema));
+            return IsUntyped(schema) ? RuleContext.Type.Any : GetType(GetSchemaType(rootSchema, schema));
         }
 
-        private static readonly string[] ValidationExtensionKeywords =
-            { "const", "if", "then", "else", "contains", "propertyNames", "dependencies" };
+        private static readonly string[] TypingExtensionKeywords = { "const", "if", "then", "else" };
 
         /// <summary>
-        ///     Whether the schema accepts any value ({}): no type, reference, subschema or other
-        ///     validation keyword. Its type is never mutated, as only a multi-type schema's is.
+        ///     Whether the schema is untyped, so its value can be anything: no type, and nothing the
+        ///     walk follows or picks a type by ($ref, allOf/anyOf/oneOf, not, if/then/else, enum,
+        ///     const, properties, items). Value-only constraints such as minLength do not count.
         /// </summary>
-        private static bool IsEmpty(JsonSchema schema)
+        private static bool IsUntyped(JsonSchema schema)
         {
+            // Its type is never mutated, as only a multi-type schema's is.
             return schema.Type == JsonObjectType.None
                    && schema.Reference == null
                    && schema.AllOf.Count == 0 && schema.AnyOf.Count == 0 && schema.OneOf.Count == 0
                    && schema.Not == null
-                   && schema.Properties.Count == 0 && schema.PatternProperties.Count == 0
-                   && schema.AdditionalPropertiesSchema == null && schema.RequiredProperties.Count == 0
-                   && schema.Item == null && schema.Items.Count == 0
                    && schema.Enumeration.Count == 0
-                   && schema.Format == null && schema.Pattern == null
-                   && schema.MinLength == null && schema.MaxLength == null
-                   && schema.Minimum == null && schema.Maximum == null && schema.MultipleOf == null
+                   && schema.Properties.Count == 0
+                   && schema.Item == null
                    && (schema.ExtensionData == null
-                       || !ValidationExtensionKeywords.Any(schema.ExtensionData.ContainsKey));
+                       || !TypingExtensionKeywords.Any(schema.ExtensionData.ContainsKey));
         }
 
         /// <summary>Follows $ref references to the schema referred to, stopping at a cycle.</summary>
@@ -632,12 +629,12 @@ namespace Confluent.SchemaRegistry.Serdes
 
         /// <summary>
         ///     Whether the transform walk transforms a value against this schema, rather than
-        ///     passing over it as it does a not, conditional or empty schema, or a reference cycle.
+        ///     passing over it as it does a not, conditional or untyped schema, or a reference cycle.
         /// </summary>
         private static bool IsConcrete(JsonSchema schema)
         {
             return schema.Reference == null
-                   && !IsEmpty(schema)
+                   && !IsUntyped(schema)
                    && !(schema.Type == JsonObjectType.None
                         && (schema.Not != null
                             || (schema.ExtensionData != null && schema.ExtensionData.ContainsKey("if"))));
