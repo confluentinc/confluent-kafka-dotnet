@@ -1979,6 +1979,54 @@ namespace Confluent.SchemaRegistry.Serdes.UnitTests
                 + "\"confluent:tags\": [\"PII\"]}");
         }
 
+        // Untagged arrays and objects under a rule with another tag: written and read back exactly
+        [Theory]
+        [InlineData("{\"type\":\"array\"}", "[1, null, \"x\"]")]
+        [InlineData("{\"type\":\"array\",\"items\":[{\"type\":\"string\"},{}]}", "[\"a\", null]")]
+        [InlineData("{\"type\":\"array\",\"items\":[{\"type\":\"array\",\"items\":{\"type\":\"string\"}}]}", "[[\"a\",\"b\"]]")]
+        [InlineData("{\"type\":\"array\",\"items\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}}}", "[[\"a\",\"b\"]]")]
+        [InlineData("{\"type\":\"array\",\"items\":{\"type\":[\"string\",\"null\"]}}", "[\"a\", null]")]
+        [InlineData("{\"type\":\"array\"}", "[{\"k\":[1,2]}, [3,[4]], 1.5, true]")]
+        [InlineData("{\"type\":\"object\"}", "{\"a\":null,\"b\":[1,null],\"c\":{\"d\":\"x\"}}")]
+        public async Task FieldEncryptionUntaggedContainerUnchanged(string profileSchema, string profile)
+        {
+            await AssertProfileRoundTrips(profileSchema, profile, false);
+        }
+
+        /// <summary>
+        ///     Writes the profile, checks it went out changed and round-trips, and that one decryption
+        ///     under the given plain schema gives it back, so it was encrypted once.
+        /// </summary>
+        private async Task AssertEncryptedOnceAs(string profileSchema, string profile, string plainSchema)
+        {
+            await AssertProfileRoundTrips(profileSchema, profile, true);
+            string message = "{\"id\": \"1\", \"profile\": " + profile + "}";
+            var bytes = await SerializeWithEncryption(VariantSchema(profileSchema), "PII", message);
+            Assert.True(JToken.DeepEquals(JObject.Parse(message), await DeserializeWithProfileSchema(plainSchema, bytes)));
+        }
+
+        [Fact]
+        public async Task FieldEncryptionArrayOfStrings()
+        {
+            await AssertEncryptedOnceAs(
+                "{\"anyOf\": [{\"type\": \"array\", \"items\": {\"type\": \"string\"}}, {\"minItems\": 1}], \"confluent:tags\": [\"PII\"]}",
+                "[\"secret\"]",
+                "{\"type\": \"array\", \"items\": {\"type\": \"string\"}, \"confluent:tags\": [\"PII\"]}");
+        }
+
+        [Fact]
+        public async Task FieldEncryptionNestedArrayOfStrings()
+        {
+            string schema = "{\"type\": \"array\", \"items\": {\"type\": \"array\", \"items\": {\"type\": \"string\"}}, "
+                + "\"confluent:tags\": [\"PII\"]}";
+            string message = "{\"id\": \"1\", \"profile\": [[\"a\", \"b\"]]}";
+            var bytes = await SerializeWithEncryption(VariantSchema(schema), "PII", message);
+            var written = WrittenPayload(bytes)["profile"][0];
+            Assert.NotEqual("a", (string)written[0]);
+            Assert.NotEqual("b", (string)written[1]);
+            Assert.True(JToken.DeepEquals(JObject.Parse(message), await DeserializeWithEncryption(bytes)));
+        }
+
         private const string VariantAndStringSchema = "{\"type\": \"object\", \"properties\": {"
             + "\"name\": {\"type\": \"string\"}, \"extra\": {\"confluent:tags\": [\"PII\"]}}}";
 

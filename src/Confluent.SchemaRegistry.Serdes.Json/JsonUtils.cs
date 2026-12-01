@@ -183,6 +183,11 @@ namespace Confluent.SchemaRegistry.Serdes
 
                 // An element the schema gives no schema for is untyped, as with items: {}
                 JsonSchema itemSchema = schema.Item ?? UntypedSchema;
+                if (message is JArray jArray)
+                {
+                    return await TransformJArray(ctx, rootSchema, itemSchema, path, jArray, fieldTransform)
+                        .ConfigureAwait(false);
+                }
                 var transformer = (int index, object elem) =>
                     Transform(ctx, rootSchema, itemSchema, path + '[' + index + ']', elem, fieldTransform, null);
                 return await Utils.TransformEnumerableAsync(message, transformer).ConfigureAwait(false);
@@ -257,6 +262,33 @@ namespace Confluent.SchemaRegistry.Serdes
         }
 
         private static readonly JsonSchema UntypedSchema = new JsonSchema();
+
+        /// <summary>
+        ///     Walks a JArray's elements, as a property's are walked, and rebuilds it as a JArray: a
+        ///     transformed element (an encrypted string, an inner array) is turned back into a token.
+        /// </summary>
+        private static async Task<JArray> TransformJArray(RuleContext ctx, JsonSchema rootSchema,
+            JsonSchema itemSchema, string path, JArray message, IFieldTransform fieldTransform)
+        {
+            var result = new JArray();
+            for (int i = 0; i < message.Count; i++)
+            {
+                JToken token = message[i];
+                object value = token is JValue jv ? jv.Value : (object)token;
+                object newValue = await Transform(ctx, rootSchema, itemSchema, path + '[' + i + ']', value,
+                    fieldTransform, null).ConfigureAwait(false);
+                if (ReferenceEquals(newValue, value))
+                {
+                    // Unchanged: the original token is kept as it was
+                    result.Add(token);
+                }
+                else
+                {
+                    result.Add(newValue == null ? JValue.CreateNull() : newValue as JToken ?? JToken.FromObject(newValue));
+                }
+            }
+            return result;
+        }
 
         // A tuple array: items as a list, or prefixItems, which NJsonSchema keeps as extension data.
         private static bool IsTuple(JsonSchema schema) =>
