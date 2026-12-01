@@ -95,9 +95,10 @@ namespace Confluent.SchemaRegistry.Serdes
             }
             if (schema.AllOf.Count > 0 || schema.AnyOf.Count > 0 || schema.OneOf.Count > 0)
             {
-                // The node's own single items schema or declared properties, walked below, count as
-                // concrete too (its own leaf type does not)
-                bool ownConcrete = (schema.Item != null && !IsTuple(schema)) || schema.Properties.Count > 0;
+                // The node's own single items schema (for an array) or declared properties (for an object),
+                // walked below, count as concrete too; its own leaf type does not
+                bool ownConcrete = (schema.Item != null && !IsTuple(schema) && message is IList && !(message is JObject))
+                                   || (schema.Properties.Count > 0 && IsObjectValue(message));
                 if (schema.AllOf.Count > 0)
                 {
                     // A conjunct that declares nothing to walk adds nothing the walk can use, so it is

@@ -2167,6 +2167,22 @@ namespace Confluent.SchemaRegistry.Serdes.UnitTests
                 "[\"secret\"]");
         }
 
+        [Fact]
+        public async Task FieldEncryptionPropertiesBesideConstraintOnString()
+        {
+            // Own properties count only for an object, so the minLength conjunct types the string
+            await AssertEncryptedOnce("{\"allOf\": [{\"minLength\": 1}], \"properties\": {\"x\": {\"type\": \"string\"}}, "
+                + "\"confluent:tags\": [\"PII\"]}");
+        }
+
+        [Fact]
+        public async Task FieldEncryptionItemsBesideConstraintOnString()
+        {
+            // Own items count only for an array, so the minLength branch types the string
+            await AssertEncryptedOnce("{\"anyOf\": [{\"minLength\": 1}], \"items\": {\"type\": \"string\"}, "
+                + "\"confluent:tags\": [\"PII\"]}");
+        }
+
         private const string VariantAndStringSchema = "{\"type\": \"object\", \"properties\": {"
             + "\"name\": {\"type\": \"string\"}, \"extra\": {\"confluent:tags\": [\"PII\"]}}}";
 
