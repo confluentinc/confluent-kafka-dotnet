@@ -550,10 +550,10 @@ namespace Confluent.SchemaRegistry.Serdes
                     ArraySchema a = (ArraySchema)schema;
                     // An element's slot is its own schema, not the array's.
                     SetSlotSchema(ctx, a.ItemSchema);
-                    if (message is IEnumerable<Variant> variants && InGenericRecord(ctx))
+                    if (message is IList list && !(message is List<object>) && InGenericRecord(ctx))
                     {
-                        // An encrypted element comes back as VariantBytes, which a List<Variant> cannot hold.
-                        message = new List<object>(variants);
+                        // A transformed element (VariantBytes, an inner list) may not fit a typed list, at any depth.
+                        message = list.Cast<object>().ToList();
                     }
                     var arrayTransformer = (int index, object elem) =>
                         Transform(ctx, a.ItemSchema, elem, fieldTransform);
@@ -566,10 +566,15 @@ namespace Confluent.SchemaRegistry.Serdes
                     MapSchema ms = (MapSchema)schema;
                     // A value's slot is its own schema, not the map's.
                     SetSlotSchema(ctx, ms.ValueSchema);
-                    if (message is IDictionary<string, Variant> variantMap && InGenericRecord(ctx))
+                    if (message is IDictionary map && !(message is Dictionary<string, object>) && InGenericRecord(ctx))
                     {
-                        // As for an array: an encrypted value comes back as VariantBytes.
-                        message = variantMap.ToDictionary(e => e.Key, e => (object)e.Value);
+                        // As for an array: a transformed value may not fit a typed dictionary.
+                        var entries = new Dictionary<string, object>(map.Count);
+                        foreach (DictionaryEntry entry in map)
+                        {
+                            entries[System.Convert.ToString(entry.Key)] = entry.Value;
+                        }
+                        message = entries;
                     }
                     var mapTransformer = (object key, object value) =>
                         Transform(ctx, ms.ValueSchema, value, fieldTransform);

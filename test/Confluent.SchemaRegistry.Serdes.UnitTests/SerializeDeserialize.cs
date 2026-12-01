@@ -2115,6 +2115,33 @@ namespace Confluent.SchemaRegistry.Serdes.UnitTests
             }
         }
 
+        private const string NestedVariantListSchema =
+            "{\"type\":\"array\",\"items\":{\"type\":\"array\",\"items\":" + VariantRecordSchema + "}}";
+
+        [Fact]
+        public async Task GenericRecordFieldEncryptionNestedVariantListOtherTag()
+        {
+            // A typed nested list is written even though the rule matches nothing
+            var variant = Variant.ParseJson("{\"ssn\":\"123-45-6789\"}");
+            var nested = new List<List<Variant>> { new List<Variant> { variant } };
+            var (bytes, result) = await SerializeVariantPayload(NestedVariantListSchema, nested, "PII2");
+            var raw = (IList)ReadRawPayload("{\"type\":\"array\",\"items\":{\"type\":\"array\",\"items\":" + RawVariantRecordSchema + "}}", bytes);
+            var rawVariant = (GenericRecord)((IList)raw[0])[0];
+            Assert.Equal(variant.MetadataBytes, (byte[])rawVariant["metadata"]);
+            AssertSameVariant(variant, ((IList)((IList)result)[0])[0]);
+        }
+
+        [Fact]
+        public async Task GenericRecordFieldEncryptionNestedVariantList()
+        {
+            var variant = Variant.ParseJson("{\"ssn\":\"123-45-6789\"}");
+            var nested = new List<List<Variant>> { new List<Variant> { variant } };
+            var (bytes, result) = await SerializeVariantPayload(NestedVariantListSchema, nested, "PII");
+            var raw = (IList)ReadRawPayload("{\"type\":\"array\",\"items\":{\"type\":\"array\",\"items\":" + RawVariantRecordSchema + "}}", bytes);
+            AssertEncrypted(variant, ((IList)raw[0])[0]);
+            AssertSameVariant(variant, ((IList)((IList)result)[0])[0]);
+        }
+
         [Fact]
         public async Task GenericRecordFieldEncryptionVariantOtherTag()
         {
