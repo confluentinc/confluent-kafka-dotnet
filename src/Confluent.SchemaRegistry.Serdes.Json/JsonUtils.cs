@@ -54,7 +54,7 @@ namespace Confluent.SchemaRegistry.Serdes
             RuleContext.FieldContext fieldContext = ctx.CurrentField();
             if (fieldContext != null)
             {
-                fieldContext.Type = GetType(effectiveType);
+                fieldContext.Type = IsUntyped(schema) ? UntypedType(schema, message) : GetType(effectiveType);
             }
 
             // Only enter this block if effectiveType has multiple flags (needs resolution)
@@ -97,8 +97,15 @@ namespace Confluent.SchemaRegistry.Serdes
             {
                 if (schema.AllOf.Count > 0)
                 {
+                    // A conjunct that declares nothing to walk adds nothing the walk can use, so it is
+                    // skipped when another conjunct is concrete; otherwise it is walked.
+                    bool typed = schema.AllOf.Any(s => IsConcrete(ResolveReferences(s)));
                     foreach (JsonSchema subschema in schema.AllOf)
                     {
+                        if (typed && !IsConcrete(ResolveReferences(subschema)))
+                        {
+                            continue;
+                        }
                         message = await Transform(ctx, rootSchema, subschema, path, message, fieldTransform, null).ConfigureAwait(false);
                     }
                 }
@@ -107,23 +114,34 @@ namespace Confluent.SchemaRegistry.Serdes
                     ICollection<JsonSchema> subschemas = schema.AnyOf.Count > 0 ? schema.AnyOf : schema.OneOf;
                     bool oneOf = schema.OneOf.Count > 0;
                     JToken jsonObject = JToken.FromObject(message);
+                    var valid = new List<JsonSchema>();
                     foreach (JsonSchema subschema in subschemas)
                     {
-                        bool isValid;
                         lock (rootSchema)
                         {
                             var validator = new JsonSchemaValidator();
-                            var errors = validator.Validate(jsonObject, subschema);
-                            isValid = errors.Count == 0;
-                        }
-                        if (isValid)
-                        {
-                            // New subschema, no type override needed
-                            message = await Transform(ctx, rootSchema, subschema, path, message, fieldTransform, null).ConfigureAwait(false);
-                            if (oneOf)
+                            if (validator.Validate(jsonObject, subschema).Count == 0)
                             {
-                                break;
+                                valid.Add(subschema);
                             }
+                        }
+                    }
+
+                    // A valid branch that is not concrete is skipped when another valid branch is, as
+                    // in allOf; an explicit {} branch is not, so its value is still Any.
+                    bool typed = valid.Any(s => IsConcrete(ResolveReferences(s)));
+                    foreach (JsonSchema subschema in valid)
+                    {
+                        JsonSchema resolved = ResolveReferences(subschema);
+                        if (typed && !IsConcrete(resolved) && !IsEmptySchema(resolved))
+                        {
+                            continue;
+                        }
+                        // New subschema, no type override needed
+                        message = await Transform(ctx, rootSchema, subschema, path, message, fieldTransform, null).ConfigureAwait(false);
+                        if (oneOf)
+                        {
+                            break;
                         }
                     }
                 }
@@ -155,10 +173,40 @@ namespace Confluent.SchemaRegistry.Serdes
                     return message;
                 }
 
-                JsonSchema subschema = schema.Item;
+                if (IsTuple(schema))
+                {
+                    // A tuple is not walked, as in the Java client: a rule gets it whole
+                    return ((IList)message).Count == 0
+                        ? message
+                        : await TransformLeaf(ctx, message, fieldTransform).ConfigureAwait(false);
+                }
+
+                // An element the schema gives no schema for is untyped, as with items: {}
+                JsonSchema itemSchema = schema.Item ?? UntypedSchema;
+                if (message is JArray jArray)
+                {
+                    return await TransformJArray(ctx, rootSchema, itemSchema, path, jArray, fieldTransform)
+                        .ConfigureAwait(false);
+                }
                 var transformer = (int index, object elem) =>
-                    Transform(ctx, rootSchema, subschema, path + '[' + index + ']', elem, fieldTransform, null);
+                    Transform(ctx, rootSchema, itemSchema, path + '[' + index + ']', elem, fieldTransform, null);
                 return await Utils.TransformEnumerableAsync(message, transformer).ConfigureAwait(false);
+            }
+            else if (effectiveType.HasFlag(JsonObjectType.Object) && schema.Properties.Count == 0)
+            {
+                // No property is declared to walk, so a rule gets the object whole
+                return IsEmptyObject(message)
+                    ? message
+                    : await TransformLeaf(ctx, message, fieldTransform).ConfigureAwait(false);
+            }
+            else if (effectiveType == JsonObjectType.None && schema.Properties.Count > 0 && !IsObjectValue(message))
+            {
+                // Typeless properties say nothing about a value that is not an object, so it is Any
+                if (fieldContext != null)
+                {
+                    fieldContext.Type = RuleContext.Type.Any;
+                }
+                return await TransformLeaf(ctx, message, fieldTransform).ConfigureAwait(false);
             }
             else if (effectiveType.HasFlag(JsonObjectType.Object) || schema.Properties.Count > 0)
             {
@@ -171,34 +219,89 @@ namespace Confluent.SchemaRegistry.Serdes
             }
             else
             {
-                fieldContext = ctx.CurrentField();
-                if (fieldContext != null)
+                switch (effectiveType)
                 {
-                    switch (effectiveType)
-                    {
-                        case JsonObjectType.Boolean:
-                        case JsonObjectType.Integer:
-                        case JsonObjectType.Number:
-                        case JsonObjectType.String:
-                            ISet<string> ruleTags = ctx.Rule.Tags ?? new HashSet<string>();
-                            ISet<string> intersect = new HashSet<string>(fieldContext.Tags);
-                            intersect.IntersectWith(ruleTags);
-
-                            if (ruleTags.Count == 0 || intersect.Count != 0)
-                            {
-                                return await fieldTransform.Transform(ctx, fieldContext, message)
-                                    .ConfigureAwait(continueOnCapturedContext: false);
-                            }
-                            break;
-                        case JsonObjectType.Null:
-                        default:
-                            break;
-                    }
+                    case JsonObjectType.Boolean:
+                    case JsonObjectType.Integer:
+                    case JsonObjectType.Number:
+                    case JsonObjectType.String:
+                    // An untyped schema is passed on too, as Type.Any (or String, for a string under a
+                    // string keyword), so an executor can reject or transform it.
+                    case JsonObjectType.None when IsUntyped(schema):
+                        return await TransformLeaf(ctx, message, fieldTransform).ConfigureAwait(false);
+                    case JsonObjectType.Null:
+                    default:
+                        return message;
                 }
-
-                return message;
             }
         }
+
+        /// <summary>
+        ///     Hands a value to the field transform when the current field's tags match the rule.
+        ///     The root message has no field, so it is never handed over.
+        /// </summary>
+        private static async Task<object> TransformLeaf(RuleContext ctx, object message,
+            IFieldTransform fieldTransform)
+        {
+            RuleContext.FieldContext fieldContext = ctx.CurrentField();
+            if (fieldContext == null)
+            {
+                return message;
+            }
+
+            ISet<string> ruleTags = ctx.Rule.Tags ?? new HashSet<string>();
+            ISet<string> intersect = new HashSet<string>(fieldContext.Tags);
+            intersect.IntersectWith(ruleTags);
+            if (ruleTags.Count == 0 || intersect.Count != 0)
+            {
+                return await fieldTransform.Transform(ctx, fieldContext, message)
+                    .ConfigureAwait(continueOnCapturedContext: false);
+            }
+
+            return message;
+        }
+
+        private static readonly JsonSchema UntypedSchema = new JsonSchema();
+
+        /// <summary>
+        ///     Walks a JArray's elements, as a property's are walked, and rebuilds it as a JArray: a
+        ///     transformed element (an encrypted string, an inner array) is turned back into a token.
+        /// </summary>
+        private static async Task<JArray> TransformJArray(RuleContext ctx, JsonSchema rootSchema,
+            JsonSchema itemSchema, string path, JArray message, IFieldTransform fieldTransform)
+        {
+            var result = new JArray();
+            for (int i = 0; i < message.Count; i++)
+            {
+                JToken token = message[i];
+                object value = token is JValue jv ? jv.Value : (object)token;
+                object newValue = await Transform(ctx, rootSchema, itemSchema, path + '[' + i + ']', value,
+                    fieldTransform, null).ConfigureAwait(false);
+                if (ReferenceEquals(newValue, value))
+                {
+                    // Unchanged: the original token is kept as it was
+                    result.Add(token);
+                }
+                else
+                {
+                    result.Add(newValue == null ? JValue.CreateNull() : newValue as JToken ?? JToken.FromObject(newValue));
+                }
+            }
+            return result;
+        }
+
+        // A tuple array: items as a list, or prefixItems, which NJsonSchema keeps as extension data.
+        private static bool IsTuple(JsonSchema schema) =>
+            (schema.Item == null && schema.Items.Count > 0)
+            || (schema.ExtensionData != null && schema.ExtensionData.ContainsKey("prefixItems"));
+
+        // A JObject is checked first: it is an IList too, as every JContainer is.
+        private static bool IsObjectValue(object value) =>
+            value is JObject
+            || !(value is string || value is JValue || value is IList || value is decimal || value.GetType().IsPrimitive);
+
+        private static bool IsEmptyObject(object value) =>
+            (value is JObject jObject && jObject.Count == 0) || (value is IDictionary map && map.Count == 0);
 
         private static async Task<object> TransformProperties(RuleContext ctx, JsonSchema rootSchema, JsonSchema schema,
             string path, object message, IFieldTransform fieldTransform)
@@ -212,9 +315,10 @@ namespace Confluent.SchemaRegistry.Serdes
                         continue;
                     }
                     string fullName = path + '.' + it.Key;
-                    using (ctx.EnterField(message, fullName, it.Key, GetType(rootSchema, it.Value), GetInlineTags(it.Value)))
+                    object value = token is JValue jv ? jv.Value : (object)token;
+                    using (ctx.EnterField(message, fullName, it.Key, GetType(rootSchema, it.Value, value),
+                               GetInlineTags(it.Value)))
                     {
-                        object value = token is JValue jv ? jv.Value : (object)token;
                         object newValue = await Transform(ctx, rootSchema, it.Value, fullName, value, fieldTransform, null).ConfigureAwait(false);
                         if (ctx.Rule.Kind == RuleKind.Condition)
                         {
@@ -237,20 +341,21 @@ namespace Confluent.SchemaRegistry.Serdes
             foreach (var it in schema.Properties)
             {
                 string fullName = path + '.' + it.Key;
-                using (ctx.EnterField(message, fullName, it.Key, GetType(rootSchema, it.Value), GetInlineTags(it.Value)))
+                FieldAccessor fieldAccessor;
+                try
                 {
-                    FieldAccessor fieldAccessor;
-                    try
-                    {
-                        fieldAccessor = FieldAccessorCache.GetOrAdd(
-                            (message.GetType(), it.Key),
-                            key => new FieldAccessor(key.Item1, key.Item2));
-                    }
-                    catch (ArgumentException)
-                    {
-                        continue;
-                    }
-                    object value = fieldAccessor.GetFieldValue(message);
+                    fieldAccessor = FieldAccessorCache.GetOrAdd(
+                        (message.GetType(), it.Key),
+                        key => new FieldAccessor(key.Item1, key.Item2));
+                }
+                catch (ArgumentException)
+                {
+                    continue;
+                }
+                object value = fieldAccessor.GetFieldValue(message);
+                using (ctx.EnterField(message, fullName, it.Key, GetType(rootSchema, it.Value, value),
+                           GetInlineTags(it.Value)))
+                {
                     // New field schema, no type override needed
                     object newValue = await Transform(ctx, rootSchema, it.Value, fullName, value, fieldTransform, null).ConfigureAwait(false);
                     if (ctx.Rule.Kind == RuleKind.Condition)
@@ -580,9 +685,83 @@ namespace Confluent.SchemaRegistry.Serdes
             }
         }
 
-        private static RuleContext.Type GetType(JsonSchema rootSchema, JsonSchema schema)
+        private static RuleContext.Type GetType(JsonSchema rootSchema, JsonSchema schema, object value)
         {
-            return GetType(GetSchemaType(rootSchema, schema));
+            return IsUntyped(schema) ? UntypedType(schema, value) : GetType(GetSchemaType(rootSchema, schema));
+        }
+
+        /// <summary>
+        ///     The type of a value under an untyped schema: a string under a string keyword
+        ///     (minLength, maxLength, pattern, format) is a String, as in the Java client; else Any.
+        /// </summary>
+        private static RuleContext.Type UntypedType(JsonSchema schema, object value)
+        {
+            bool stringKeyword = schema.MinLength != null || schema.MaxLength != null
+                                 || schema.Pattern != null || schema.Format != null;
+            bool isString = value is string || (value is JValue jv && jv.Type == JTokenType.String);
+            return stringKeyword && isString ? RuleContext.Type.String : RuleContext.Type.Any;
+        }
+
+        private static readonly string[] TypingExtensionKeywords = { "const", "if", "then", "else" };
+
+        /// <summary>
+        ///     Whether the schema is untyped, so its value can be anything: no type, and nothing the
+        ///     walk follows or picks a type by ($ref, allOf/anyOf/oneOf, not, if/then/else, enum,
+        ///     const, properties, items). Value-only constraints such as minLength do not count.
+        /// </summary>
+        private static bool IsUntyped(JsonSchema schema)
+        {
+            // Its type is never mutated, as only a multi-type schema's is.
+            return schema.Type == JsonObjectType.None
+                   && schema.Reference == null
+                   && schema.AllOf.Count == 0 && schema.AnyOf.Count == 0 && schema.OneOf.Count == 0
+                   && schema.Not == null
+                   && schema.Enumeration.Count == 0
+                   && schema.Properties.Count == 0
+                   && schema.Item == null
+                   && (schema.ExtensionData == null
+                       || !TypingExtensionKeywords.Any(schema.ExtensionData.ContainsKey));
+        }
+
+        private static readonly HashSet<string> AnnotationKeywords = new HashSet<string>
+        {
+            "$schema", "$id", "$comment", "title", "description", "default", "examples",
+            "definitions", "$defs", "readOnly", "writeOnly", "deprecated"
+        };
+
+        // An explicit empty schema: {} with nothing but annotations and confluent: keywords.
+        private static bool IsEmptySchema(JsonSchema schema) =>
+            IsUntyped(schema)
+            && JObject.Parse(schema.ToJson()).Properties()
+                .All(p => AnnotationKeywords.Contains(p.Name) || p.Name.StartsWith("confluent:", StringComparison.Ordinal));
+
+        /// <summary>Follows $ref references to the schema referred to, stopping at a cycle.</summary>
+        private static JsonSchema ResolveReferences(JsonSchema schema)
+        {
+            // JsonSchema does not override Equals, so this is an identity set.
+            var seen = new HashSet<JsonSchema>();
+            while (schema.Reference != null && seen.Add(schema))
+            {
+                schema = schema.Reference;
+            }
+            return schema;
+        }
+
+        /// <summary>
+        ///     Whether the transform walk transforms a value against this schema, rather than passing
+        ///     over it as it does a not, conditional or untyped schema, or a reference cycle, or having
+        ///     nothing in it to walk, as with an array with no single items schema (a tuple included)
+        ///     or an object with no properties.
+        /// </summary>
+        private static bool IsConcrete(JsonSchema schema)
+        {
+            return schema.Reference == null
+                   && !IsUntyped(schema)
+                   && !(schema.Type == JsonObjectType.None
+                        && (schema.Not != null
+                            || (schema.ExtensionData != null && schema.ExtensionData.ContainsKey("if"))))
+                   && !(schema.Type == JsonObjectType.Array && (schema.Item == null || IsTuple(schema)))
+                   && !(schema.Type == JsonObjectType.Object && schema.Properties.Count == 0);
         }
 
         private static RuleContext.Type GetType(JsonObjectType type)
