@@ -109,6 +109,12 @@ namespace Confluent.SchemaRegistry.Serdes
         /// </summary>
         public override object ConvertToBaseValue(object logicalValue, LogicalSchema schema)
         {
+            // An encrypted variant comes from the field rule as unchecked bytes.
+            if (logicalValue is VariantBytes raw)
+            {
+                return ToBaseRecord(raw, (RecordSchema)schema.BaseSchema);
+            }
+
             var variant = (Variant)logicalValue;
             var record = new GenericRecord((RecordSchema)schema.BaseSchema);
             record.Add("metadata", variant.MetadataBytes);
@@ -128,7 +134,27 @@ namespace Confluent.SchemaRegistry.Serdes
             // (VariantUtils.toVariant: "the Variant, or null when there are no metadata bytes").
             // Constructing one here would index metadata[0] and throw before the CEL layer could
             // ever see the absence.
-            return metadata == null || metadata.Length == 0 ? null : new Variant(value, metadata);
+            if (metadata == null || metadata.Length == 0)
+            {
+                return null;
+            }
+
+            if (UncheckedVariantScope.Current == null)
+            {
+                return new Variant(value, metadata);
+            }
+
+            // A read rule may yet decrypt bytes that are not a variant; the scope's owner
+            // validates whatever is still unchecked once its rules have run.
+            try
+            {
+                return new Variant(value, metadata);
+            }
+            catch (VariantException)
+            {
+                UncheckedVariantScope.Current.Kept = true;
+                return new VariantBytes(metadata, value);
+            }
         }
 
         /// <summary>
@@ -156,10 +182,21 @@ namespace Confluent.SchemaRegistry.Serdes
             return record;
         }
 
+        /// <summary>The base Avro record for unchecked variant bytes.</summary>
+        internal static GenericRecord ToBaseRecord(VariantBytes raw, RecordSchema schema)
+        {
+            var record = new GenericRecord(schema);
+            record.Add("metadata", raw.Metadata);
+            record.Add("value", raw.Value);
+            return record;
+        }
+
         /// <summary>
-        ///     Returns whether <paramref name="logicalValue" /> is a <see cref="Variant" />.
+        ///     Returns whether <paramref name="logicalValue" /> is a <see cref="Variant" />, or the
+        ///     unchecked <see cref="VariantBytes" /> of an encrypted one.
         /// </summary>
-        public override bool IsInstanceOfLogicalType(object logicalValue) => logicalValue is Variant;
+        public override bool IsInstanceOfLogicalType(object logicalValue) =>
+            logicalValue is Variant || logicalValue is VariantBytes;
 
         /// <summary>
         ///     Validates that the base schema is a record with exactly the two <c>bytes</c> fields
@@ -185,6 +222,35 @@ namespace Confluent.SchemaRegistry.Serdes
                 throw new AvroTypeException(
                     "variant logical type requires a record with 'metadata' and 'value' bytes fields");
             }
+        }
+    }
+
+    /// <summary>
+    ///     While open on this thread, a decoded variant whose bytes are not a valid variant (an
+    ///     encrypted one) is kept as <see cref="VariantBytes" /> for a read rule to decrypt,
+    ///     instead of failing the decode. Its owner must validate what is left afterwards.
+    /// </summary>
+    internal sealed class UncheckedVariantScope : IDisposable
+    {
+        [ThreadStatic]
+        private static UncheckedVariantScope current;
+
+        private readonly UncheckedVariantScope previous;
+
+        internal static UncheckedVariantScope Current => current;
+
+        /// <summary>Whether any variant was kept unchecked.</summary>
+        internal bool Kept { get; set; }
+
+        internal UncheckedVariantScope()
+        {
+            previous = current;
+            current = this;
+        }
+
+        public void Dispose()
+        {
+            current = previous;
         }
     }
 }
