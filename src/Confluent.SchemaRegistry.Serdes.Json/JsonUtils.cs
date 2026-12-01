@@ -173,9 +173,18 @@ namespace Confluent.SchemaRegistry.Serdes
                     return message;
                 }
 
+                if (IsTuple(schema))
+                {
+                    // A tuple is not walked, as in the Java client: a rule gets it whole
+                    return ((IList)message).Count == 0
+                        ? message
+                        : await TransformLeaf(ctx, message, fieldTransform).ConfigureAwait(false);
+                }
+
+                // An element the schema gives no schema for is untyped, as with items: {}
+                JsonSchema itemSchema = schema.Item ?? UntypedSchema;
                 var transformer = (int index, object elem) =>
-                    Transform(ctx, rootSchema, ItemSchema(schema, index), path + '[' + index + ']', elem,
-                        fieldTransform, null);
+                    Transform(ctx, rootSchema, itemSchema, path + '[' + index + ']', elem, fieldTransform, null);
                 return await Utils.TransformEnumerableAsync(message, transformer).ConfigureAwait(false);
             }
             else if (effectiveType.HasFlag(JsonObjectType.Object) && schema.Properties.Count == 0)
@@ -247,27 +256,12 @@ namespace Confluent.SchemaRegistry.Serdes
             return message;
         }
 
-        // An element the array schema gives no schema for is untyped, as with items: {}.
         private static readonly JsonSchema UntypedSchema = new JsonSchema();
 
-        /// <summary>
-        ///     The schema of an array's element: the one for all items, else the tuple's, else the one
-        ///     for additional items, else none, which leaves the element untyped.
-        /// </summary>
-        private static JsonSchema ItemSchema(JsonSchema schema, int index)
-        {
-            if (schema.Item != null)
-            {
-                return schema.Item;
-            }
-
-            if (index < schema.Items.Count)
-            {
-                return schema.Items.ElementAt(index);
-            }
-
-            return schema.AdditionalItemsSchema ?? UntypedSchema;
-        }
+        // A tuple array: items as a list, or prefixItems, which NJsonSchema keeps as extension data.
+        private static bool IsTuple(JsonSchema schema) =>
+            (schema.Item == null && schema.Items.Count > 0)
+            || (schema.ExtensionData != null && schema.ExtensionData.ContainsKey("prefixItems"));
 
         // A JObject is checked first: it is an IList too, as every JContainer is.
         private static bool IsObjectValue(object value) =>
@@ -711,7 +705,8 @@ namespace Confluent.SchemaRegistry.Serdes
         /// <summary>
         ///     Whether the transform walk transforms a value against this schema, rather than passing
         ///     over it as it does a not, conditional or untyped schema, or a reference cycle, or having
-        ///     nothing in it to walk, as with an array with no items or an object with no properties.
+        ///     nothing in it to walk, as with an array with no single items schema (a tuple included)
+        ///     or an object with no properties.
         /// </summary>
         private static bool IsConcrete(JsonSchema schema)
         {
@@ -720,8 +715,7 @@ namespace Confluent.SchemaRegistry.Serdes
                    && !(schema.Type == JsonObjectType.None
                         && (schema.Not != null
                             || (schema.ExtensionData != null && schema.ExtensionData.ContainsKey("if"))))
-                   && !(schema.Type == JsonObjectType.Array
-                        && schema.Item == null && schema.Items.Count == 0 && schema.AdditionalItemsSchema == null)
+                   && !(schema.Type == JsonObjectType.Array && (schema.Item == null || IsTuple(schema)))
                    && !(schema.Type == JsonObjectType.Object && schema.Properties.Count == 0);
         }
 

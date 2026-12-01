@@ -1831,15 +1831,34 @@ namespace Confluent.SchemaRegistry.Serdes.UnitTests
         [Fact]
         public async Task FieldEncryptionTupleArray()
         {
-            // An element is walked against its own schema (here a boolean, which ENCRYPT rejects as
-            // such); one past the tuple has none, so it is Any. Strings are avoided: an encrypted
-            // string cannot go back into a JArray.
+            // A tuple is not walked: a rule gets it whole, and ENCRYPT rejects an Array
+            string schema = "{\"type\": \"array\", \"items\": [{\"type\": \"string\"}], \"confluent:tags\": [\"PII\"]}";
+            await AssertEncryptionRejected(schema, "[\"secret\"]", RuleContext.Type.Array);
+            await AssertProfileRoundTrips(schema, "[]", false);
+        }
+
+        [Fact]
+        public async Task FieldEncryptionPrefixItemsTuple()
+        {
             await AssertEncryptionRejected(
-                "{\"type\": \"array\", \"items\": [{\"type\": \"boolean\"}], \"confluent:tags\": [\"PII\"]}",
-                "[true]", RuleContext.Type.Boolean);
+                "{\"type\": \"array\", \"prefixItems\": [{\"type\": \"string\"}], \"confluent:tags\": [\"PII\"]}",
+                "[\"secret\"]", RuleContext.Type.Array);
+        }
+
+        [Fact]
+        public async Task FieldEncryptionUntaggedTuple()
+        {
+            // The rule's tag does not match, so the tuple is returned exactly as given
+            await AssertProfileRoundTrips("{\"type\": \"array\", \"items\": [{\"type\": \"array\", \"items\": "
+                + "{\"type\": \"string\"}}, {}, {\"type\": \"object\"}]}", "[[\"a\", \"b\"], null, {\"k\": 1}]", false);
+        }
+
+        [Fact]
+        public async Task FieldEncryptionAdditionalItemsWithoutTuple()
+        {
+            // additionalItems is not consulted, so the element has no schema and is Any
             await AssertVariantEncryptionRejected(
-                "{\"type\": \"array\", \"items\": [{\"type\": \"null\"}], \"confluent:tags\": [\"PII\"]}",
-                "[null, 42]");
+                "{\"type\": \"array\", \"additionalItems\": {\"type\": \"string\"}, \"confluent:tags\": [\"PII\"]}", "[42]");
         }
 
         [Fact]
