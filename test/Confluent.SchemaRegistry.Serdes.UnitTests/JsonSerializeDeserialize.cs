@@ -1886,6 +1886,80 @@ namespace Confluent.SchemaRegistry.Serdes.UnitTests
             Assert.True(JToken.DeepEquals(JObject.Parse(message), await DeserializeWithEncryption(bytes)));
         }
 
+        [Fact]
+        public async Task FieldEncryptionNotOnly()
+        {
+            // A not alone gives no type, so every value is Any
+            string schema = "{\"not\": {\"type\": \"null\"}, \"confluent:tags\": [\"PII\"]}";
+            await AssertVariantEncryptionRejected(schema, "\"secret\"");
+            await AssertVariantEncryptionRejected(schema, "42");
+            await AssertVariantEncryptionRejected(schema, "{\"ssn\": \"secret\"}");
+        }
+
+        [Fact]
+        public async Task FieldEncryptionIfOnly()
+        {
+            string schema = "{\"if\": {\"type\": \"string\"}, \"then\": {\"minLength\": 1}, \"confluent:tags\": [\"PII\"]}";
+            await AssertVariantEncryptionRejected(schema, "\"secret\"");
+            await AssertVariantEncryptionRejected(schema, "42");
+        }
+
+        [Fact]
+        public async Task FieldEncryptionTypelessPropertiesString()
+        {
+            // Typeless properties say nothing about a value that is not an object
+            await AssertVariantEncryptionRejected(
+                "{\"properties\": {\"name\": {\"type\": \"string\"}}, \"confluent:tags\": [\"PII\"]}", "\"secret\"");
+        }
+
+        /// <summary>Writes "secret" and checks it is encrypted exactly once and round-trips.</summary>
+        private async Task AssertEncryptedOnce(string profileSchema)
+        {
+            await AssertProfileRoundTrips(profileSchema, "\"secret\"", true);
+            string message = "{\"id\": \"1\", \"profile\": \"secret\"}";
+            var bytes = await SerializeWithEncryption(VariantSchema(profileSchema), "PII", message);
+            Assert.True(JToken.DeepEquals(JObject.Parse(message), await DeserializeWithProfileSchema(
+                "{\"type\": \"string\", \"confluent:tags\": [\"PII\"]}", bytes)));
+        }
+
+        [Fact]
+        public async Task FieldEncryptionStringWithNot()
+        {
+            // NJsonSchema ignores const, so not {"const": ...} would reject every value; enum stands in
+            await AssertEncryptedOnce("{\"type\": \"string\", \"not\": {\"enum\": [\"x\"]}, \"confluent:tags\": [\"PII\"]}");
+        }
+
+        [Fact]
+        public async Task FieldEncryptionStringWithIf()
+        {
+            await AssertEncryptedOnce("{\"type\": \"string\", \"if\": {\"minLength\": 1}, \"then\": {\"maxLength\": 100}, "
+                + "\"confluent:tags\": [\"PII\"]}");
+        }
+
+        [Fact]
+        public async Task FieldEncryptionAllOfWithNot()
+        {
+            // A not conjunct stays skipped when another conjunct is concrete
+            await AssertEncryptedOnce("{\"allOf\": [{\"type\": \"string\"}, {\"not\": {\"enum\": [\"x\"]}}], "
+                + "\"confluent:tags\": [\"PII\"]}");
+        }
+
+        [Fact]
+        public async Task FieldEncryptionAnyOfWithNotString()
+        {
+            await AssertEncryptedOnce("{\"anyOf\": [{\"type\": \"string\"}, {\"not\": {\"type\": \"string\"}}], "
+                + "\"confluent:tags\": [\"PII\"]}");
+        }
+
+        [Fact]
+        public async Task FieldEncryptionAnyOfWithNotEnum()
+        {
+            // Both branches are valid; the untyped one is skipped, as another is concrete.
+            // enum stands in for const, which NJsonSchema ignores.
+            await AssertEncryptedOnce("{\"anyOf\": [{\"type\": \"string\"}, {\"not\": {\"enum\": [\"x\"]}}], "
+                + "\"confluent:tags\": [\"PII\"]}");
+        }
+
         private const string VariantAndStringSchema = "{\"type\": \"object\", \"properties\": {"
             + "\"name\": {\"type\": \"string\"}, \"extra\": {\"confluent:tags\": [\"PII\"]}}}";
 

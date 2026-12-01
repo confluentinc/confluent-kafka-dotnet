@@ -114,23 +114,34 @@ namespace Confluent.SchemaRegistry.Serdes
                     ICollection<JsonSchema> subschemas = schema.AnyOf.Count > 0 ? schema.AnyOf : schema.OneOf;
                     bool oneOf = schema.OneOf.Count > 0;
                     JToken jsonObject = JToken.FromObject(message);
+                    var valid = new List<JsonSchema>();
                     foreach (JsonSchema subschema in subschemas)
                     {
-                        bool isValid;
                         lock (rootSchema)
                         {
                             var validator = new JsonSchemaValidator();
-                            var errors = validator.Validate(jsonObject, subschema);
-                            isValid = errors.Count == 0;
-                        }
-                        if (isValid)
-                        {
-                            // New subschema, no type override needed
-                            message = await Transform(ctx, rootSchema, subschema, path, message, fieldTransform, null).ConfigureAwait(false);
-                            if (oneOf)
+                            if (validator.Validate(jsonObject, subschema).Count == 0)
                             {
-                                break;
+                                valid.Add(subschema);
                             }
+                        }
+                    }
+
+                    // A valid branch that is untyped for this value is skipped when another valid
+                    // branch is concrete, as in the Java client.
+                    object value = message;
+                    bool typed = valid.Any(s => IsConcrete(ResolveReferences(s)));
+                    foreach (JsonSchema subschema in valid)
+                    {
+                        if (typed && IsUntypedFor(ResolveReferences(subschema), value))
+                        {
+                            continue;
+                        }
+                        // New subschema, no type override needed
+                        message = await Transform(ctx, rootSchema, subschema, path, message, fieldTransform, null).ConfigureAwait(false);
+                        if (oneOf)
+                        {
+                            break;
                         }
                     }
                 }
@@ -173,6 +184,15 @@ namespace Confluent.SchemaRegistry.Serdes
                 return IsEmptyObject(message)
                     ? message
                     : await TransformLeaf(ctx, message, fieldTransform).ConfigureAwait(false);
+            }
+            else if (effectiveType == JsonObjectType.None && schema.Properties.Count > 0 && !IsObjectValue(message))
+            {
+                // Typeless properties say nothing about a value that is not an object, so it is Any
+                if (fieldContext != null)
+                {
+                    fieldContext.Type = RuleContext.Type.Any;
+                }
+                return await TransformLeaf(ctx, message, fieldTransform).ConfigureAwait(false);
             }
             else if (effectiveType.HasFlag(JsonObjectType.Object) || schema.Properties.Count > 0)
             {
@@ -248,6 +268,11 @@ namespace Confluent.SchemaRegistry.Serdes
 
             return schema.AdditionalItemsSchema ?? UntypedSchema;
         }
+
+        // A JObject is checked first: it is an IList too, as every JContainer is.
+        private static bool IsObjectValue(object value) =>
+            value is JObject
+            || !(value is string || value is JValue || value is IList || value is decimal || value.GetType().IsPrimitive);
 
         private static bool IsEmptyObject(object value) =>
             (value is JObject jObject && jObject.Count == 0) || (value is IDictionary map && map.Count == 0);
@@ -651,12 +676,10 @@ namespace Confluent.SchemaRegistry.Serdes
             return stringKeyword && isString ? RuleContext.Type.String : RuleContext.Type.Any;
         }
 
-        private static readonly string[] TypingExtensionKeywords = { "const", "if", "then", "else" };
-
         /// <summary>
         ///     Whether the schema is untyped, so its value can be anything: no type, and nothing the
-        ///     walk follows or picks a type by ($ref, allOf/anyOf/oneOf, not, if/then/else, enum,
-        ///     const, properties, items). Value-only constraints such as minLength do not count.
+        ///     walk follows or picks a type by ($ref, allOf/anyOf/oneOf, enum, const, properties,
+        ///     items). A not, an if/then/else and value-only constraints such as minLength do not count.
         /// </summary>
         private static bool IsUntyped(JsonSchema schema)
         {
@@ -664,13 +687,14 @@ namespace Confluent.SchemaRegistry.Serdes
             return schema.Type == JsonObjectType.None
                    && schema.Reference == null
                    && schema.AllOf.Count == 0 && schema.AnyOf.Count == 0 && schema.OneOf.Count == 0
-                   && schema.Not == null
                    && schema.Enumeration.Count == 0
                    && schema.Properties.Count == 0
                    && schema.Item == null
-                   && (schema.ExtensionData == null
-                       || !TypingExtensionKeywords.Any(schema.ExtensionData.ContainsKey));
+                   && (schema.ExtensionData == null || !schema.ExtensionData.ContainsKey("const"));
         }
+
+        private static bool IsUntypedFor(JsonSchema schema, object value) =>
+            IsUntyped(schema) && UntypedType(schema, value) == RuleContext.Type.Any;
 
         /// <summary>Follows $ref references to the schema referred to, stopping at a cycle.</summary>
         private static JsonSchema ResolveReferences(JsonSchema schema)
