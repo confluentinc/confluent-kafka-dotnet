@@ -16,6 +16,8 @@
 
 using System.Collections.Generic;
 using System.Threading.Tasks;
+using Google.Protobuf;
+using Google.Protobuf.Reflection;
 
 namespace Confluent.SchemaRegistry.Encryption
 {
@@ -86,9 +88,66 @@ namespace Confluent.SchemaRegistry.Encryption
 
         }
 
+        private const string VariantTypeName = "confluent.type.Variant";
+        private static readonly string[] VariantFieldNames = { "metadata", "value" };
+
         public async Task<object> Transform(RuleContext ctx, RuleContext.FieldContext fieldCtx, object fieldValue)
         {
+            if (fieldValue is IMessage message && message.Descriptor.FullName == VariantTypeName)
+            {
+                return await TransformVariant(ctx, message).ConfigureAwait(false);
+            }
+            if (fieldValue is Variant || fieldValue is VariantBytes)
+            {
+                return await TransformAvroVariant(ctx, fieldValue).ConfigureAwait(false);
+            }
             return await transform.Transform(ctx, fieldCtx.Type, fieldValue).ConfigureAwait(false);
+        }
+
+        // The Protobuf walk hands a variant over as one message. Its metadata and value are
+        // encrypted (or decrypted) separately as bytes, as an ordinary bytes field would be.
+        private async Task<IMessage> TransformVariant(RuleContext ctx, IMessage variant)
+        {
+            IMessage copy = variant.Descriptor.Parser.ParseFrom(variant.ToByteString());
+            foreach (string name in VariantFieldNames)
+            {
+                FieldDescriptor fd = copy.Descriptor.FindFieldByName(name);
+                byte[] bytes = ((ByteString)fd.Accessor.GetValue(copy)).ToByteArray();
+                byte[] result = (byte[])await transform.Transform(ctx, RuleContext.Type.Bytes, bytes)
+                    .ConfigureAwait(false);
+                fd.Accessor.SetValue(copy, ByteString.CopyFrom(result));
+            }
+            return copy;
+        }
+
+        // The Avro walk hands a variant over as one value, metadata and value encrypted separately
+        // as bytes. Written, the ciphertext travels as unchecked VariantBytes; read, the decrypted
+        // bytes become a Variant, validated as any decoded variant is.
+        private async Task<object> TransformAvroVariant(RuleContext ctx, object fieldValue)
+        {
+            byte[] metadata;
+            byte[] value;
+            if (fieldValue is Variant variant)
+            {
+                // Read, a Variant here holds ciphertext that happened to pass its check, so its
+                // bytes are taken whole rather than parsed.
+                metadata = variant.MetadataBytes;
+                value = ctx.RuleMode == RuleMode.Write ? variant.StandaloneValueBytes : variant.ValueBytes;
+            }
+            else
+            {
+                var raw = (VariantBytes)fieldValue;
+                metadata = raw.Metadata;
+                value = raw.Value;
+            }
+
+            metadata = (byte[])await transform.Transform(ctx, RuleContext.Type.Bytes, metadata)
+                .ConfigureAwait(false);
+            value = (byte[])await transform.Transform(ctx, RuleContext.Type.Bytes, value)
+                .ConfigureAwait(false);
+            return ctx.RuleMode == RuleMode.Read
+                ? new Variant(value, metadata)
+                : (object)new VariantBytes(metadata, value);
         }
 
         public void Dispose()
