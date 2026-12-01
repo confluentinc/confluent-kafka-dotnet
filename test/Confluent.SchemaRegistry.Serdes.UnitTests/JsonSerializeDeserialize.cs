@@ -2075,6 +2075,33 @@ namespace Confluent.SchemaRegistry.Serdes.UnitTests
             Assert.True(JToken.DeepEquals(JObject.Parse(message), await deserializer.DeserializeAsync(bytes, false, context)));
         }
 
+        [Fact]
+        public async Task FieldEncryptionNestedEmptyBranch()
+        {
+            // A {} nested in an anyOf branch is still reached, so the object is rejected as Any
+            await AssertVariantEncryptionRejected(
+                "{\"anyOf\": [{\"type\": \"object\", \"properties\": {\"label\": {\"type\": \"string\"}}}, "
+                + "{\"anyOf\": [{}, {\"not\": {\"type\": \"null\"}}]}], \"confluent:tags\": [\"PII\"]}",
+                "{\"label\": \"public\", \"ssn\": \"123-45-6789\"}");
+        }
+
+        [Fact]
+        public async Task FieldEncryptionNestedEmptyConjunct()
+        {
+            // A {} nested in an allOf conjunct is still reached; only a direct {} conjunct is skipped
+            await AssertVariantEncryptionRejected(
+                "{\"allOf\": [{\"type\": \"string\"}, {\"allOf\": [{}]}], \"confluent:tags\": [\"PII\"]}", "\"secret\"");
+        }
+
+        [Fact]
+        public async Task FieldEncryptionAnyOfObjectOrEmpty()
+        {
+            await AssertVariantEncryptionRejected(
+                "{\"anyOf\": [{\"type\": \"object\", \"properties\": {\"label\": {\"type\": \"string\"}}}, {}], "
+                + "\"confluent:tags\": [\"PII\"]}",
+                "{\"label\": \"public\", \"ssn\": \"123-45-6789\"}");
+        }
+
         private const string VariantAndStringSchema = "{\"type\": \"object\", \"properties\": {"
             + "\"name\": {\"type\": \"string\"}, \"extra\": {\"confluent:tags\": [\"PII\"]}}}";
 

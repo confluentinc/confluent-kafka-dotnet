@@ -98,11 +98,12 @@ namespace Confluent.SchemaRegistry.Serdes
                 if (schema.AllOf.Count > 0)
                 {
                     // A conjunct that declares nothing to walk adds nothing the walk can use, so it is
-                    // skipped when another conjunct is concrete; otherwise it is walked.
+                    // skipped when another conjunct is concrete, unless a {} nested in it is to be reached.
                     bool typed = schema.AllOf.Any(s => IsConcrete(ResolveReferences(s)));
                     foreach (JsonSchema subschema in schema.AllOf)
                     {
-                        if (typed && !IsConcrete(ResolveReferences(subschema)))
+                        JsonSchema resolved = ResolveReferences(subschema);
+                        if (typed && !IsConcrete(resolved) && !NestsEmptySchema(resolved))
                         {
                             continue;
                         }
@@ -128,12 +129,12 @@ namespace Confluent.SchemaRegistry.Serdes
                     }
 
                     // A valid branch that is not concrete is skipped when another valid branch is, as
-                    // in allOf; an explicit {} branch is not, so its value is still Any.
+                    // in allOf; one that is or nests an explicit {} is not, so its value is still Any.
                     bool typed = valid.Any(s => IsConcrete(ResolveReferences(s)));
                     foreach (JsonSchema subschema in valid)
                     {
                         JsonSchema resolved = ResolveReferences(subschema);
-                        if (typed && !IsConcrete(resolved) && !IsEmptySchema(resolved))
+                        if (typed && !IsConcrete(resolved) && !IsEmptySchema(resolved) && !NestsEmptySchema(resolved))
                         {
                             continue;
                         }
@@ -728,6 +729,16 @@ namespace Confluent.SchemaRegistry.Serdes
             "$schema", "$id", "$comment", "title", "description", "default", "examples",
             "definitions", "$defs", "readOnly", "writeOnly", "deprecated"
         };
+
+        // Whether an explicit {} is reached from a member of this schema's allOf/anyOf/oneOf, following
+        // $ref and nested combined schemas; seen guards against a schema that refers back to itself.
+        private static bool NestsEmptySchema(JsonSchema schema) => NestsEmptySchema(schema, new HashSet<JsonSchema>());
+
+        private static bool NestsEmptySchema(JsonSchema schema, ISet<JsonSchema> seen) =>
+            seen.Add(schema)
+            && schema.AllOf.Concat(schema.AnyOf).Concat(schema.OneOf)
+                .Select(ResolveReferences)
+                .Any(s => IsEmptySchema(s) || NestsEmptySchema(s, seen));
 
         // An explicit empty schema: {} with nothing but annotations and confluent: keywords.
         private static bool IsEmptySchema(JsonSchema schema) =>
