@@ -2033,6 +2033,48 @@ namespace Confluent.SchemaRegistry.Serdes.UnitTests
                 "{\"anyOf\": [{\"type\": \"string\"}, {}], \"confluent:tags\": [\"PII\"]}", "\"secret\"");
         }
 
+        [Fact]
+        public async Task FieldEncryptionNestedAllOfWithoutConcreteMember()
+        {
+            // The nested allOf has no concrete member, so the outer allOf skips it
+            await AssertEncryptedOnce("{\"allOf\": [{\"type\": \"string\"}, {\"allOf\": [{\"not\": {\"enum\": [\"x\"]}}, "
+                + "{\"minItems\": 1}]}], \"confluent:tags\": [\"PII\"]}");
+        }
+
+        [Fact]
+        public async Task FieldEncryptionSelfReferencingConjunct()
+        {
+            // A schema referring back to itself is not concrete, and deciding so terminates. NJsonSchema's
+            // validator refuses such a schema ("Cyclic references detected"), so validation is off.
+            string schemaStr = "{\"type\": \"object\", \"definitions\": {\"r\": {\"allOf\": [{\"$ref\": \"#/definitions/r\"}]}}, "
+                + "\"properties\": {\"id\": {\"type\": \"string\"}, \"profile\": "
+                + "{\"allOf\": [{\"type\": \"string\"}, {\"$ref\": \"#/definitions/r\"}], \"confluent:tags\": [\"PII\"]}}}";
+            var schema = new RegisteredSchema("topic-value", 1, 1, schemaStr, SchemaType.Json, null);
+            schema.RuleSet = new RuleSet(new List<Rule>(), new List<Rule>
+            {
+                new Rule("encryptPII", RuleKind.Transform, RuleMode.WriteRead, "ENCRYPT", new HashSet<string> { "PII" },
+                    new Dictionary<string, string>
+                    {
+                        ["encrypt.kek.name"] = "kek1",
+                        ["encrypt.kms.type"] = "local-kms",
+                        ["encrypt.kms.key.id"] = "mykey"
+                    })
+            });
+            store[schemaStr] = 1;
+            subjectStore["topic-value"] = new List<RegisteredSchema> { schema };
+            var config = new JsonSerializerConfig { AutoRegisterSchemas = false, UseLatestVersion = true, Validate = false };
+            config.Set("rules.secret", "mysecret");
+            var serializer = new JsonSerializer<JObject>(schemaRegistryClient, config, null, EncryptionRuleRegistry());
+            var deserializer = new JsonDeserializer<JObject>(schemaRegistryClient,
+                new JsonDeserializerConfig { Validate = false }, null, EncryptionRuleRegistry());
+
+            string message = "{\"id\": \"1\", \"profile\": \"secret\"}";
+            var context = new SerializationContext(MessageComponentType.Value, testTopic, new Headers());
+            var bytes = await serializer.SerializeAsync(JObject.Parse(message), context);
+            Assert.NotEqual("secret", (string)WrittenPayload(bytes)["profile"]);
+            Assert.True(JToken.DeepEquals(JObject.Parse(message), await deserializer.DeserializeAsync(bytes, false, context)));
+        }
+
         private const string VariantAndStringSchema = "{\"type\": \"object\", \"properties\": {"
             + "\"name\": {\"type\": \"string\"}, \"extra\": {\"confluent:tags\": [\"PII\"]}}}";
 

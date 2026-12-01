@@ -753,8 +753,21 @@ namespace Confluent.SchemaRegistry.Serdes
         ///     nothing in it to walk, as with an array with no single items schema (a tuple included)
         ///     or an object with no properties.
         /// </summary>
-        private static bool IsConcrete(JsonSchema schema)
+        private static bool IsConcrete(JsonSchema schema) => IsConcrete(schema, new HashSet<JsonSchema>());
+
+        // A schema that is only allOf/anyOf/oneOf is concrete if one of its subschemas is; seen guards
+        // against a schema that refers back to itself.
+        private static bool IsConcrete(JsonSchema schema, ISet<JsonSchema> seen)
         {
+            schema = ResolveReferences(schema);
+            if (schema.Reference == null && schema.Type == JsonObjectType.None
+                && schema.Properties.Count == 0 && schema.Item == null
+                && (schema.AllOf.Count > 0 || schema.AnyOf.Count > 0 || schema.OneOf.Count > 0))
+            {
+                return seen.Add(schema)
+                       && schema.AllOf.Concat(schema.AnyOf).Concat(schema.OneOf).Any(s => IsConcrete(s, seen));
+            }
+
             return schema.Reference == null
                    && !IsUntyped(schema)
                    && !(schema.Type == JsonObjectType.None
