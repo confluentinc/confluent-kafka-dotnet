@@ -127,13 +127,13 @@ namespace Confluent.SchemaRegistry.Serdes
                         }
                     }
 
-                    // A valid branch that is untyped for this value is skipped when another valid
-                    // branch is concrete, as in the Java client.
-                    object value = message;
+                    // A valid branch that is not concrete is skipped when another valid branch is, as
+                    // in allOf; an explicit {} branch is not, so its value is still Any.
                     bool typed = valid.Any(s => IsConcrete(ResolveReferences(s)));
                     foreach (JsonSchema subschema in valid)
                     {
-                        if (typed && IsUntypedFor(ResolveReferences(subschema), value))
+                        JsonSchema resolved = ResolveReferences(subschema);
+                        if (typed && !IsConcrete(resolved) && !IsEmptySchema(resolved))
                         {
                             continue;
                         }
@@ -719,8 +719,17 @@ namespace Confluent.SchemaRegistry.Serdes
                    && (schema.ExtensionData == null || !schema.ExtensionData.ContainsKey("const"));
         }
 
-        private static bool IsUntypedFor(JsonSchema schema, object value) =>
-            IsUntyped(schema) && UntypedType(schema, value) == RuleContext.Type.Any;
+        private static readonly HashSet<string> AnnotationKeywords = new HashSet<string>
+        {
+            "$schema", "$id", "$comment", "title", "description", "default", "examples",
+            "definitions", "$defs", "readOnly", "writeOnly", "deprecated"
+        };
+
+        // An explicit empty schema: {} with nothing but annotations and confluent: keywords.
+        private static bool IsEmptySchema(JsonSchema schema) =>
+            IsUntyped(schema)
+            && JObject.Parse(schema.ToJson()).Properties()
+                .All(p => AnnotationKeywords.Contains(p.Name) || p.Name.StartsWith("confluent:", StringComparison.Ordinal));
 
         /// <summary>Follows $ref references to the schema referred to, stopping at a cycle.</summary>
         private static JsonSchema ResolveReferences(JsonSchema schema)

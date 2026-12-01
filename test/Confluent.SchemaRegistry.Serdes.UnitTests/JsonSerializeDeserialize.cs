@@ -2027,6 +2027,30 @@ namespace Confluent.SchemaRegistry.Serdes.UnitTests
             Assert.True(JToken.DeepEquals(JObject.Parse(message), await DeserializeWithEncryption(bytes)));
         }
 
+        [Fact]
+        public async Task FieldEncryptionAnyOfArrayWithoutItems()
+        {
+            // The branch with no items is skipped, as another valid branch is concrete
+            await AssertEncryptedOnceAs(
+                "{\"anyOf\": [{\"type\": \"array\", \"items\": {\"type\": \"string\"}}, {\"type\": \"array\"}], \"confluent:tags\": [\"PII\"]}",
+                "[\"secret\"]",
+                "{\"type\": \"array\", \"items\": {\"type\": \"string\"}, \"confluent:tags\": [\"PII\"]}");
+        }
+
+        [Fact]
+        public async Task FieldEncryptionAnyOfStringOrObject()
+        {
+            await AssertEncryptedOnce("{\"anyOf\": [{\"type\": \"string\"}, {\"type\": \"object\"}], \"confluent:tags\": [\"PII\"]}");
+        }
+
+        [Fact]
+        public async Task FieldEncryptionAnyOfStringOrEmpty()
+        {
+            // An explicit {} branch is never skipped, so the value is still rejected as Any
+            await AssertVariantEncryptionRejected(
+                "{\"anyOf\": [{\"type\": \"string\"}, {}], \"confluent:tags\": [\"PII\"]}", "\"secret\"");
+        }
+
         private const string VariantAndStringSchema = "{\"type\": \"object\", \"properties\": {"
             + "\"name\": {\"type\": \"string\"}, \"extra\": {\"confluent:tags\": [\"PII\"]}}}";
 
