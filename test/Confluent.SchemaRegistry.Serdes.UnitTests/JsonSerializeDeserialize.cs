@@ -2123,6 +2123,50 @@ namespace Confluent.SchemaRegistry.Serdes.UnitTests
             Assert.True(JToken.DeepEquals(JObject.Parse(message), await DeserializeWithEncryption(bytes)));
         }
 
+        [Fact]
+        public async Task FieldEncryptionItemsBesideAllOfConstraint()
+        {
+            // The node's own items count as concrete, so the constraint-only conjunct is skipped
+            await AssertEncryptedOnceAs(
+                "{\"type\": \"array\", \"items\": {\"type\": \"string\"}, \"allOf\": [{\"minItems\": 1}], \"confluent:tags\": [\"PII\"]}",
+                "[\"secret\"]",
+                "{\"type\": \"array\", \"items\": {\"type\": \"string\"}, \"confluent:tags\": [\"PII\"]}");
+        }
+
+        [Fact]
+        public async Task FieldEncryptionItemsBesideAnyOfConstraint()
+        {
+            await AssertEncryptedOnceAs(
+                "{\"type\": \"array\", \"items\": {\"type\": \"string\"}, \"anyOf\": [{\"minItems\": 1}], \"confluent:tags\": [\"PII\"]}",
+                "[\"secret\"]",
+                "{\"type\": \"array\", \"items\": {\"type\": \"string\"}, \"confluent:tags\": [\"PII\"]}");
+        }
+
+        [Fact]
+        public async Task FieldEncryptionUntaggedPropertiesBesideAnyOfConstraint()
+        {
+            // An untagged rule: id and pin are each encrypted once, the required-only branch skipped
+            string message = "{\"id\": \"1\", \"profile\": {\"pin\": \"secret\"}}";
+            var bytes = await SerializeWithEncryption(VariantSchema("{\"type\": \"object\", \"anyOf\": [{\"required\": [\"pin\"]}], "
+                + "\"properties\": {\"pin\": {\"type\": \"string\"}}}"), null, message);
+            var written = WrittenPayload(bytes);
+            Assert.NotEqual("1", (string)written["id"]);
+            Assert.NotEqual("secret", (string)written["profile"]["pin"]);
+            Assert.True(JToken.DeepEquals(JObject.Parse(message), await DeserializeWithEncryption(bytes)));
+            // Once each: a single decryption under a plain schema gives both back
+            Assert.True(JToken.DeepEquals(JObject.Parse(message), await DeserializeWithProfileSchema(
+                "{\"type\": \"object\", \"properties\": {\"pin\": {\"type\": \"string\"}}}", bytes)));
+        }
+
+        [Fact]
+        public async Task FieldEncryptionItemsBesideEmptyConjunct()
+        {
+            // A direct {} conjunct is not skipped for the node's own items, so the value is Any
+            await AssertVariantEncryptionRejected(
+                "{\"type\": \"array\", \"items\": {\"type\": \"string\"}, \"allOf\": [{}], \"confluent:tags\": [\"PII\"]}",
+                "[\"secret\"]");
+        }
+
         private const string VariantAndStringSchema = "{\"type\": \"object\", \"properties\": {"
             + "\"name\": {\"type\": \"string\"}, \"extra\": {\"confluent:tags\": [\"PII\"]}}}";
 

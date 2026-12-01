@@ -95,15 +95,20 @@ namespace Confluent.SchemaRegistry.Serdes
             }
             if (schema.AllOf.Count > 0 || schema.AnyOf.Count > 0 || schema.OneOf.Count > 0)
             {
+                // The node's own single items schema or declared properties, walked below, count as
+                // concrete too (its own leaf type does not)
+                bool ownConcrete = (schema.Item != null && !IsTuple(schema)) || schema.Properties.Count > 0;
                 if (schema.AllOf.Count > 0)
                 {
                     // A conjunct that declares nothing to walk adds nothing the walk can use, so it is
-                    // skipped when another conjunct is concrete, unless a {} nested in it is to be reached.
-                    bool typed = schema.AllOf.Any(s => IsConcrete(ResolveReferences(s)));
+                    // skipped when something else is concrete, unless a {} nested in it is to be reached.
+                    // A direct {} conjunct is skipped only beside another concrete conjunct.
+                    bool typedByConjunct = schema.AllOf.Any(s => IsConcrete(ResolveReferences(s)));
                     foreach (JsonSchema subschema in schema.AllOf)
                     {
                         JsonSchema resolved = ResolveReferences(subschema);
-                        if (typed && !IsConcrete(resolved) && !NestsEmptySchema(resolved))
+                        if ((typedByConjunct || (ownConcrete && !IsEmptySchema(resolved)))
+                            && !IsConcrete(resolved) && !NestsEmptySchema(resolved))
                         {
                             continue;
                         }
@@ -130,7 +135,7 @@ namespace Confluent.SchemaRegistry.Serdes
 
                     // A valid branch that is not concrete is skipped when another valid branch is, as
                     // in allOf; one that is or nests an explicit {} is not, so its value is still Any.
-                    bool typed = valid.Any(s => IsConcrete(ResolveReferences(s)));
+                    bool typed = ownConcrete || valid.Any(s => IsConcrete(ResolveReferences(s)));
                     foreach (JsonSchema subschema in valid)
                     {
                         JsonSchema resolved = ResolveReferences(subschema);
@@ -156,9 +161,17 @@ namespace Confluent.SchemaRegistry.Serdes
                 if (schema.Item != null && message is IList)
                 {
                     JsonSchema itemSchema = schema.Item;
-                    var transformer = (int index, object elem) =>
-                        Transform(ctx, rootSchema, itemSchema, path + '[' + index + ']', elem, fieldTransform, null);
-                    message = await Utils.TransformEnumerableAsync(message, transformer).ConfigureAwait(false);
+                    if (message is JArray jArray)
+                    {
+                        message = await TransformJArray(ctx, rootSchema, itemSchema, path, jArray, fieldTransform)
+                            .ConfigureAwait(false);
+                    }
+                    else
+                    {
+                        var transformer = (int index, object elem) =>
+                            Transform(ctx, rootSchema, itemSchema, path + '[' + index + ']', elem, fieldTransform, null);
+                        message = await Utils.TransformEnumerableAsync(message, transformer).ConfigureAwait(false);
+                    }
                 }
 
                 return message;
