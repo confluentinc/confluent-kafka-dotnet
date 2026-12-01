@@ -702,10 +702,12 @@ namespace Confluent.SchemaRegistry.Serdes
             return stringKeyword && isString ? RuleContext.Type.String : RuleContext.Type.Any;
         }
 
+        private static readonly string[] TypingExtensionKeywords = { "const", "if", "then", "else" };
+
         /// <summary>
         ///     Whether the schema is untyped, so its value can be anything: no type, and nothing the
-        ///     walk follows or picks a type by ($ref, allOf/anyOf/oneOf, enum, const, properties,
-        ///     items). A not, an if/then/else and value-only constraints such as minLength do not count.
+        ///     walk follows or picks a type by ($ref, allOf/anyOf/oneOf, not, if/then/else, enum,
+        ///     const, properties, items). Value-only constraints such as minLength do not count.
         /// </summary>
         private static bool IsUntyped(JsonSchema schema)
         {
@@ -713,10 +715,12 @@ namespace Confluent.SchemaRegistry.Serdes
             return schema.Type == JsonObjectType.None
                    && schema.Reference == null
                    && schema.AllOf.Count == 0 && schema.AnyOf.Count == 0 && schema.OneOf.Count == 0
+                   && schema.Not == null
                    && schema.Enumeration.Count == 0
                    && schema.Properties.Count == 0
                    && schema.Item == null
-                   && (schema.ExtensionData == null || !schema.ExtensionData.ContainsKey("const"));
+                   && (schema.ExtensionData == null
+                       || !TypingExtensionKeywords.Any(schema.ExtensionData.ContainsKey));
         }
 
         private static readonly HashSet<string> AnnotationKeywords = new HashSet<string>

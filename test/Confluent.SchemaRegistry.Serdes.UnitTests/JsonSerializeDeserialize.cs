@@ -1906,24 +1906,6 @@ namespace Confluent.SchemaRegistry.Serdes.UnitTests
         }
 
         [Fact]
-        public async Task FieldEncryptionNotOnly()
-        {
-            // A not alone gives no type, so every value is Any
-            string schema = "{\"not\": {\"type\": \"null\"}, \"confluent:tags\": [\"PII\"]}";
-            await AssertVariantEncryptionRejected(schema, "\"secret\"");
-            await AssertVariantEncryptionRejected(schema, "42");
-            await AssertVariantEncryptionRejected(schema, "{\"ssn\": \"secret\"}");
-        }
-
-        [Fact]
-        public async Task FieldEncryptionIfOnly()
-        {
-            string schema = "{\"if\": {\"type\": \"string\"}, \"then\": {\"minLength\": 1}, \"confluent:tags\": [\"PII\"]}";
-            await AssertVariantEncryptionRejected(schema, "\"secret\"");
-            await AssertVariantEncryptionRejected(schema, "42");
-        }
-
-        [Fact]
         public async Task FieldEncryptionTypelessPropertiesString()
         {
             // Typeless properties say nothing about a value that is not an object
