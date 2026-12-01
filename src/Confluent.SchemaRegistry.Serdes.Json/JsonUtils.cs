@@ -54,7 +54,7 @@ namespace Confluent.SchemaRegistry.Serdes
             RuleContext.FieldContext fieldContext = ctx.CurrentField();
             if (fieldContext != null)
             {
-                fieldContext.Type = IsUntyped(schema) ? RuleContext.Type.Any : GetType(effectiveType);
+                fieldContext.Type = IsUntyped(schema) ? UntypedType(schema, message) : GetType(effectiveType);
             }
 
             // Only enter this block if effectiveType has multiple flags (needs resolution)
@@ -191,7 +191,8 @@ namespace Confluent.SchemaRegistry.Serdes
                     case JsonObjectType.Integer:
                     case JsonObjectType.Number:
                     case JsonObjectType.String:
-                    // An untyped schema is passed on too, as Type.Any, so an executor can reject it.
+                    // An untyped schema is passed on too, as Type.Any (or String, for a string under a
+                    // string keyword), so an executor can reject or transform it.
                     case JsonObjectType.None when IsUntyped(schema):
                         return await TransformLeaf(ctx, message, fieldTransform).ConfigureAwait(false);
                     case JsonObjectType.Null:
@@ -263,9 +264,10 @@ namespace Confluent.SchemaRegistry.Serdes
                         continue;
                     }
                     string fullName = path + '.' + it.Key;
-                    using (ctx.EnterField(message, fullName, it.Key, GetType(rootSchema, it.Value), GetInlineTags(it.Value)))
+                    object value = token is JValue jv ? jv.Value : (object)token;
+                    using (ctx.EnterField(message, fullName, it.Key, GetType(rootSchema, it.Value, value),
+                               GetInlineTags(it.Value)))
                     {
-                        object value = token is JValue jv ? jv.Value : (object)token;
                         object newValue = await Transform(ctx, rootSchema, it.Value, fullName, value, fieldTransform, null).ConfigureAwait(false);
                         if (ctx.Rule.Kind == RuleKind.Condition)
                         {
@@ -288,20 +290,21 @@ namespace Confluent.SchemaRegistry.Serdes
             foreach (var it in schema.Properties)
             {
                 string fullName = path + '.' + it.Key;
-                using (ctx.EnterField(message, fullName, it.Key, GetType(rootSchema, it.Value), GetInlineTags(it.Value)))
+                FieldAccessor fieldAccessor;
+                try
                 {
-                    FieldAccessor fieldAccessor;
-                    try
-                    {
-                        fieldAccessor = FieldAccessorCache.GetOrAdd(
-                            (message.GetType(), it.Key),
-                            key => new FieldAccessor(key.Item1, key.Item2));
-                    }
-                    catch (ArgumentException)
-                    {
-                        continue;
-                    }
-                    object value = fieldAccessor.GetFieldValue(message);
+                    fieldAccessor = FieldAccessorCache.GetOrAdd(
+                        (message.GetType(), it.Key),
+                        key => new FieldAccessor(key.Item1, key.Item2));
+                }
+                catch (ArgumentException)
+                {
+                    continue;
+                }
+                object value = fieldAccessor.GetFieldValue(message);
+                using (ctx.EnterField(message, fullName, it.Key, GetType(rootSchema, it.Value, value),
+                           GetInlineTags(it.Value)))
+                {
                     // New field schema, no type override needed
                     object newValue = await Transform(ctx, rootSchema, it.Value, fullName, value, fieldTransform, null).ConfigureAwait(false);
                     if (ctx.Rule.Kind == RuleKind.Condition)
@@ -631,9 +634,21 @@ namespace Confluent.SchemaRegistry.Serdes
             }
         }
 
-        private static RuleContext.Type GetType(JsonSchema rootSchema, JsonSchema schema)
+        private static RuleContext.Type GetType(JsonSchema rootSchema, JsonSchema schema, object value)
         {
-            return IsUntyped(schema) ? RuleContext.Type.Any : GetType(GetSchemaType(rootSchema, schema));
+            return IsUntyped(schema) ? UntypedType(schema, value) : GetType(GetSchemaType(rootSchema, schema));
+        }
+
+        /// <summary>
+        ///     The type of a value under an untyped schema: a string under a string keyword
+        ///     (minLength, maxLength, pattern, format) is a String, as in the Java client; else Any.
+        /// </summary>
+        private static RuleContext.Type UntypedType(JsonSchema schema, object value)
+        {
+            bool stringKeyword = schema.MinLength != null || schema.MaxLength != null
+                                 || schema.Pattern != null || schema.Format != null;
+            bool isString = value is string || (value is JValue jv && jv.Type == JTokenType.String);
+            return stringKeyword && isString ? RuleContext.Type.String : RuleContext.Type.Any;
         }
 
         private static readonly string[] TypingExtensionKeywords = { "const", "if", "then", "else" };

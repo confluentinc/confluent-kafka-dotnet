@@ -1732,10 +1732,61 @@ namespace Confluent.SchemaRegistry.Serdes.UnitTests
         }
 
         [Fact]
-        public async Task FieldEncryptionMinLengthVariant()
+        public async Task FieldEncryptionMinLengthString()
         {
-            // Value constraints alone leave the field untyped, so it is rejected
-            await AssertVariantEncryptionRejected("{\"minLength\": 3, \"confluent:tags\": [\"PII\"]}", "\"secret\"");
+            // A string keyword types a string value as a string; any other value stays Any
+            string schema = "{\"minLength\": 3, \"confluent:tags\": [\"PII\"]}";
+            await AssertProfileRoundTrips(schema, "\"secret\"", true);
+            await AssertVariantEncryptionRejected(schema, "{\"ssn\": \"secret\"}");
+            await AssertVariantEncryptionRejected(schema, "42");
+            await AssertVariantEncryptionRejected(schema, "[\"secret\"]");
+        }
+
+        [Fact]
+        public async Task FieldEncryptionFormatString()
+        {
+            string schema = "{\"format\": \"email\", \"confluent:tags\": [\"PII\"]}";
+            await AssertProfileRoundTrips(schema, "\"secret@x.io\"", true);
+            await AssertVariantEncryptionRejected(schema, "42");
+        }
+
+        [Fact]
+        public async Task FieldEncryptionPatternString()
+        {
+            // The written payload is validated with the ciphertext in it, so the pattern admits both
+            await AssertProfileRoundTrips("{\"pattern\": \"^.+$\", \"confluent:tags\": [\"PII\"]}", "\"secret\"", true);
+        }
+
+        [Fact]
+        public async Task FieldEncryptionMaxLengthString()
+        {
+            // As for a pattern: the bound admits the ciphertext too
+            await AssertProfileRoundTrips("{\"maxLength\": 100, \"confluent:tags\": [\"PII\"]}", "\"secret\"", true);
+        }
+
+        [Fact]
+        public async Task FieldEncryptionMixedKeywordsString()
+        {
+            // A string keyword counts alongside others
+            string schema = "{\"minLength\": 3, \"minimum\": 1, \"confluent:tags\": [\"PII\"]}";
+            await AssertProfileRoundTrips(schema, "\"secret\"", true);
+            await AssertVariantEncryptionRejected(schema, "42");
+        }
+
+        [Fact]
+        public async Task FieldEncryptionMinItemsString()
+        {
+            // No string keyword, so a string stays Any
+            await AssertVariantEncryptionRejected("{\"minItems\": 1, \"confluent:tags\": [\"PII\"]}", "\"secret\"");
+        }
+
+        /// <summary>Reads the bytes back with the profile's schema replaced, decrypting it once at most.</summary>
+        private async Task<JObject> DeserializeWithProfileSchema(string profileSchema, byte[] bytes)
+        {
+            var schema = new RegisteredSchema("topic-value", 1, 1, VariantSchema(profileSchema), SchemaType.Json, null);
+            schema.RuleSet = subjectStore["topic-value"][0].RuleSet;
+            subjectStore["topic-value"] = new List<RegisteredSchema> { schema };
+            return await DeserializeWithEncryption(bytes);
         }
 
         [Fact]
@@ -1763,6 +1814,9 @@ namespace Confluent.SchemaRegistry.Serdes.UnitTests
                 "{\"allOf\": [{\"minLength\": 3}, {\"type\": \"string\"}], \"confluent:tags\": [\"PII\"]}"), "PII", message);
             Assert.NotEqual("secret", (string)WrittenPayload(bytes)["profile"]);
             Assert.True(JToken.DeepEquals(JObject.Parse(message), await DeserializeWithEncryption(bytes)));
+            // Encrypted once: a single decryption under a plain string schema gives the string back
+            Assert.True(JToken.DeepEquals(JObject.Parse(message), await DeserializeWithProfileSchema(
+                "{\"type\": \"string\", \"confluent:tags\": [\"PII\"]}", bytes)));
         }
 
         [Fact]
@@ -1920,6 +1974,20 @@ namespace Confluent.SchemaRegistry.Serdes.UnitTests
             var expected = JObject.Parse("{\"name\": \"awesome-suffix\", \"extra\": {\"a\": \"b\"}}");
             Assert.True(JToken.DeepEquals(expected, WrittenPayload(bytes)));
             Assert.True(JToken.DeepEquals(expected, await DeserializeJObject(bytes)));
+        }
+
+        [Fact]
+        public async Task CELFieldTransformStringKeyword()
+        {
+            // A string under a string keyword is a string to CEL_FIELD; an object is skipped
+            string schemaStr = "{\"type\": \"object\", \"properties\": {"
+                + "\"extra\": {\"minLength\": 3, \"confluent:tags\": [\"PII\"]}}}";
+            var rule = new Rule("testCEL", RuleKind.Transform, RuleMode.Write, "CEL_FIELD",
+                new HashSet<string> { "PII" }, null, "value + '-x'", null, null, false);
+            var bytes = await SerializeWithRule(schemaStr, rule, "{\"extra\": \"bob\"}");
+            Assert.True(JToken.DeepEquals(JObject.Parse("{\"extra\": \"bob-x\"}"), WrittenPayload(bytes)));
+            bytes = await SerializeWithRule(schemaStr, rule, "{\"extra\": {\"name\": \"bob\"}}");
+            Assert.True(JToken.DeepEquals(JObject.Parse("{\"extra\": {\"name\": \"bob\"}}"), WrittenPayload(bytes)));
         }
 
         [Fact]
