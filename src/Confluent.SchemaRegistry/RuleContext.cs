@@ -111,6 +111,14 @@ namespace Confluent.SchemaRegistry
         {
             ISet<string> allTags = new HashSet<string>(tags);
             allTags.UnionWith(GetTags(fullName));
+            // Any is one value, so when its own tags do not match the rule it takes the enclosing
+            // field's, as in the Java client; a tag on the enclosing field then reaches it.
+            FieldContext enclosing = CurrentField();
+            if (type == Type.Any && enclosing != null && Rule?.Tags != null && Rule.Tags.Count > 0
+                && !allTags.Overlaps(Rule.Tags))
+            {
+                allTags.UnionWith(enclosing.Tags);
+            }
             return new FieldContext(this, containingMessage, fullName, name, type, allTags,
                 fieldDescriptor);
         }
@@ -176,7 +184,9 @@ namespace Confluent.SchemaRegistry
             Float,
             Double,
             Boolean,
-            Null
+            Null,
+            // Any value, as an untyped JSON Schema ({}, or value constraints only) accepts. Not a primitive.
+            Any
         }
     }
 }
