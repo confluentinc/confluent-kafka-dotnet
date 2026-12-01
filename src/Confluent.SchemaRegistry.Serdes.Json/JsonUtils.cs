@@ -688,7 +688,16 @@ namespace Confluent.SchemaRegistry.Serdes
 
         private static RuleContext.Type GetType(JsonSchema rootSchema, JsonSchema schema, object value)
         {
-            return IsUntyped(schema) ? UntypedType(schema, value) : GetType(GetSchemaType(rootSchema, schema));
+            if (IsUntyped(schema))
+            {
+                return UntypedType(schema, value);
+            }
+
+            // A $ref to an explicit {} is entered as Any too, so it takes an enclosing tag like {} does
+            JsonSchema referred = ResolveReferences(schema);
+            return referred != schema && IsEmptySchema(referred)
+                ? RuleContext.Type.Any
+                : GetType(GetSchemaType(rootSchema, schema));
         }
 
         /// <summary>

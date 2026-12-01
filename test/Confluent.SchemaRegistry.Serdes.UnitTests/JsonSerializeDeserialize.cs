@@ -2102,6 +2102,27 @@ namespace Confluent.SchemaRegistry.Serdes.UnitTests
                 "{\"label\": \"public\", \"ssn\": \"123-45-6789\"}");
         }
 
+        [Fact]
+        public async Task FieldEncryptionReferencedVariantInTaggedObject()
+        {
+            // A $ref to {} takes the enclosing object's tag, as a plain {} does; a null passes
+            string schemaStr = "{\"type\": \"object\", \"definitions\": {\"Any\": {}}, \"properties\": {"
+                + "\"id\": {\"type\": \"string\"}, \"profile\": {\"type\": \"object\", \"confluent:tags\": [\"PII\"], "
+                + "\"properties\": {\"extra\": {\"$ref\": \"#/definitions/Any\"}}}}}";
+            var e = await Assert.ThrowsAnyAsync<Exception>(() => SerializeWithEncryption(schemaStr, "PII",
+                "{\"id\": \"1\", \"profile\": {\"extra\": {\"ssn\": \"secret\"}}}"));
+            var messages = new List<string>();
+            for (Exception cause = e; cause != null; cause = cause.InnerException)
+            {
+                messages.Add(cause.Message);
+            }
+            Assert.Contains(messages, m => m.Contains("Type Any not supported for encryption"));
+
+            string message = "{\"id\": \"1\", \"profile\": {\"extra\": null}}";
+            var bytes = await SerializeWithEncryption(schemaStr, "PII", message);
+            Assert.True(JToken.DeepEquals(JObject.Parse(message), await DeserializeWithEncryption(bytes)));
+        }
+
         private const string VariantAndStringSchema = "{\"type\": \"object\", \"properties\": {"
             + "\"name\": {\"type\": \"string\"}, \"extra\": {\"confluent:tags\": [\"PII\"]}}}";
 
