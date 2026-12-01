@@ -2022,8 +2022,8 @@ namespace Confluent.SchemaRegistry.Serdes.UnitTests
 
             var e = await Assert.ThrowsAnyAsync<Exception>(() => serializer.SerializeAsync(holder,
                 new SerializationContext(MessageComponentType.Value, testTopic, new Headers())));
+            // Only the type is checked: the message names the types on CoreCLR but not on Mono
             Assert.IsType<InvalidCastException>(e);
-            Assert.Contains("VariantBytes", e.Message);
             Assert.Same(variant, holder.data);
         }
 
