@@ -480,16 +480,7 @@ namespace Confluent.Kafka
 
         /// <inheritdoc/>
         public void StoreOffset(TopicPartitionOffset offset)
-        {
-            try
-            {
-                kafkaHandle.StoreOffsets(new [] { offset });
-            }
-            catch (TopicPartitionOffsetException e)
-            {
-                throw new KafkaException(e.Results[0].Error);
-            }
-        }
+            => kafkaHandle.StoreOffset(offset);
 
 
         /// <inheritdoc/>
