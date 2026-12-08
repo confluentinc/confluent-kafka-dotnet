@@ -23,6 +23,15 @@
   with any strategy, including the default `Associated` strategy, no longer
   allocates a task
 
+## Fixes
+
+* Fix every failed Schema Registry request made through `CachedSchemaRegistryClient`'s
+  cache (e.g. `GetSchemaAsync`, `LookupSchemaAsync`) leaving an unobserved task
+  exception: the error was also set on the task cached for concurrent callers, and
+  when there were none nothing observed it, so the runtime raised it as
+  `TaskScheduler.UnobservedTaskException` once the task was finalized, although the
+  caller had handled the exception
+
 # 2.16.0
 
 ## New experimental features

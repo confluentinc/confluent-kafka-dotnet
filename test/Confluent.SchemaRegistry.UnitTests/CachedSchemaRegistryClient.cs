@@ -15,10 +15,12 @@
 // Refer to LICENSE for more information.
 
 using System;
+using System.Collections.Concurrent;
 using System.Net;
 using System.Net.Http;
 using System.Net.Http.Headers;
 using System.Reflection;
+using System.Runtime.CompilerServices;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
@@ -587,6 +589,63 @@ namespace Confluent.SchemaRegistry.UnitTests
             };
             var src = new CachedSchemaRegistryClient(config);
             Assert.Equal("mytopic-myschemaname", src.ConstructValueSubjectName("mytopic", "myschemaname"));
+        }
+
+        [Fact]
+        public async Task FailedRequest_LeavesNoUnobservedTaskException()
+        {
+            // A failed request also faults the task cached for concurrent callers of the
+            // same key. When there are none, nothing awaits that task, and the runtime
+            // raises its exception as TaskScheduler.UnobservedTaskException once the task
+            // is finalized: applications that report those get an error for every failed
+            // request, although the caller awaited it and handled the exception.
+            const string marker = "Schema 4 not found (unobserved task exception test)";
+            var unobserved = new ConcurrentQueue<Exception>();
+            EventHandler<UnobservedTaskExceptionEventArgs> collect = (_, e) =>
+            {
+                foreach (var inner in e.Exception.InnerExceptions)
+                {
+                    unobserved.Enqueue(inner);
+                }
+            };
+
+            TaskScheduler.UnobservedTaskException += collect;
+            try
+            {
+                using (var server = new RestServiceTests.StubHttpServer(
+                           HttpStatusCode.NotFound,
+                           "{\"error_code\":40403,\"message\":\"" + marker + "\"}"))
+                {
+                    await GetMissingSchemaAsync(server.Url);
+                }
+
+                // Collected after a delay: until the thread that completed the request
+                // unwinds, its frames still reach the cached task.
+                for (var i = 0; i < 3; i++)
+                {
+                    await Task.Delay(100, TestContext.Current.CancellationToken);
+                    GC.Collect();
+                    GC.WaitForPendingFinalizers();
+                }
+
+                Assert.DoesNotContain(unobserved, e => e.Message.Contains(marker));
+            }
+            finally
+            {
+                TaskScheduler.UnobservedTaskException -= collect;
+            }
+        }
+
+        // In a method of its own, so that nothing the test still holds reaches the client
+        // or its tasks when the test collects them.
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static async Task GetMissingSchemaAsync(string url)
+        {
+            using (var client = new CachedSchemaRegistryClient(new SchemaRegistryConfig { Url = url }))
+            {
+                var ex = await Assert.ThrowsAsync<SchemaRegistryException>(() => client.GetSchemaAsync(4));
+                Assert.Equal(40403, ex.ErrorCode);
+            }
         }
     }
 }
