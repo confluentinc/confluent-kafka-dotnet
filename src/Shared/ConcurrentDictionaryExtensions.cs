@@ -68,6 +68,11 @@ internal static class ConcurrentDictionaryExtensions
                     // Propagate the exception to all awaiting consumers.
                     tcs.SetException(ex);
 
+                    // Mark it observed: when no other caller awaits the task, the runtime would
+                    // otherwise raise it as TaskScheduler.UnobservedTaskException once the task
+                    // is finalized, although this caller gets it below.
+                    _ = tcs.Task.Exception;
+
                     // Remove the entry to allow retries on failure.
                     dictionary.TryRemove(key, out _);
                     throw;
