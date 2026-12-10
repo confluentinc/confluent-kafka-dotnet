@@ -588,5 +588,54 @@ namespace Confluent.SchemaRegistry.UnitTests
             var src = new CachedSchemaRegistryClient(config);
             Assert.Equal("mytopic-myschemaname", src.ConstructValueSubjectName("mytopic", "myschemaname"));
         }
+
+        private sealed class CountingHandler : System.Net.Http.HttpMessageHandler
+        {
+            public int CallCount;
+            protected override Task<System.Net.Http.HttpResponseMessage> SendAsync(
+                System.Net.Http.HttpRequestMessage request, System.Threading.CancellationToken cancellationToken)
+            {
+                System.Threading.Interlocked.Increment(ref CallCount);
+                return Task.FromResult(new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.OK)
+                {
+                    Content = new System.Net.Http.StringContent(
+                        "{\"subject\":\"orders-value\",\"version\":1,\"id\":42,\"schema\":\"\\\"string\\\"\"}",
+                        System.Text.Encoding.UTF8,
+                        "application/json")
+                });
+            }
+        }
+
+        [Fact]
+        public async Task GetLatestWithMetadataAsync_HitsCacheForStructurallyEqualDictionaries()
+        {
+            using var handler = new CountingHandler();
+            using var client = new CachedSchemaRegistryClient(new SchemaRegistryConfig { Url = "http://localhost:8081" });
+            var restField = typeof(CachedSchemaRegistryClient).GetField("restService", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+            var rest = (RestService)restField.GetValue(client);
+            var clientsField = typeof(RestService).GetField("clients", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+            var oldClients = (System.Collections.Generic.List<System.Net.Http.HttpClient>)clientsField.GetValue(rest);
+            foreach (var oldClient in oldClients)
+            {
+                oldClient.Dispose();
+            }
+            clientsField.SetValue(rest, new System.Collections.Generic.List<System.Net.Http.HttpClient>
+            {
+                new System.Net.Http.HttpClient(handler, disposeHandler: false) { BaseAddress = new Uri("http://localhost:8081/") }
+            });
+
+            var s1 = await client.GetLatestWithMetadataAsync(
+                "orders-value",
+                new System.Collections.Generic.Dictionary<string, string> { ["env"] = "prod", ["tier"] = "gold" },
+                ignoreDeletedSchemas: true);
+            var s2 = await client.GetLatestWithMetadataAsync(
+                "orders-value",
+                new System.Collections.Generic.Dictionary<string, string> { ["tier"] = "gold", ["env"] = "prod" },
+                ignoreDeletedSchemas: true);
+
+            Assert.Equal(42, s1.Id);
+            Assert.Equal(42, s2.Id);
+            Assert.Equal(1, handler.CallCount);
+        }
     }
 }
