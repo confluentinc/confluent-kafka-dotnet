@@ -210,6 +210,85 @@ namespace Confluent.SchemaRegistry.UnitTests
             }
         }
 
+        [Fact]
+        public async Task MaxRetriesZero_ExecutesSingleAttemptWithoutNullReferenceException()
+        {
+            using (var server = new StubHttpServer(HttpStatusCode.OK, "[\"subject-1\"]"))
+            using (var restService = new RestService(
+                server.Url,
+                5000,
+                null,
+                new List<X509Certificate2>(),
+                true,
+                maxRetries: 0))
+            {
+                var subjects = await restService.GetSubjectsAsync();
+                Assert.Single(subjects);
+                Assert.Equal("subject-1", subjects[0]);
+            }
+        }
+
+        [Fact]
+        public async Task RetriableStatus_DisposesIntermediateResponsesAndSkipsBackoffAfterFinalAttempt()
+        {
+            var trackedContents = new List<DisposeTrackingContent>();
+            using var handler = new DelegateHandler(_ =>
+            {
+                var content = new DisposeTrackingContent("{\"error_code\":50001,\"message\":\"unavailable\"}");
+                trackedContents.Add(content);
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.ServiceUnavailable) { Content = content });
+            });
+
+            using var restService = new RestService(
+                "http://localhost:8081",
+                5000,
+                null,
+                new List<X509Certificate2>(),
+                true,
+                maxRetries: 2,
+                retriesWaitMs: 1000,
+                retriesMaxWaitMs: 5000);
+
+            var clientsField = typeof(RestService).GetField("clients", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+            var oldClients = (List<HttpClient>)clientsField.GetValue(restService);
+            foreach (var oldClient in oldClients)
+            {
+                oldClient.Dispose();
+            }
+            clientsField.SetValue(restService, new List<HttpClient>
+            {
+                new HttpClient(handler, disposeHandler: false) { BaseAddress = new Uri("http://localhost:8081/") }
+            });
+
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            await Assert.ThrowsAsync<SchemaRegistryException>(() => restService.GetSubjectsAsync());
+            sw.Stop();
+
+            Assert.Equal(2, trackedContents.Count);
+            Assert.True(trackedContents[0].IsDisposed);
+            Assert.True(trackedContents[1].IsDisposed);
+            // With maxRetries = 2 (1 backoff sleep <= 1000ms between attempt 1 and attempt 2),
+            // a second wasted backoff sleep after attempt 2 would push elapsed time well past 1500ms.
+            Assert.True(sw.ElapsedMilliseconds < 1500, $"Expected < 1500ms without post-final-attempt backoff, got {sw.ElapsedMilliseconds}ms");
+        }
+
+        private sealed class DelegateHandler : HttpMessageHandler
+        {
+            private readonly Func<HttpRequestMessage, Task<HttpResponseMessage>> send;
+            public DelegateHandler(Func<HttpRequestMessage, Task<HttpResponseMessage>> send) => this.send = send;
+            protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, System.Threading.CancellationToken cancellationToken) => send(request);
+        }
+
+        private sealed class DisposeTrackingContent : HttpContent
+        {
+            private readonly byte[] bytes;
+            public bool IsDisposed { get; private set; }
+            public DisposeTrackingContent(string body) => bytes = Encoding.UTF8.GetBytes(body);
+            protected override Task SerializeToStreamAsync(System.IO.Stream stream, TransportContext context) => stream.WriteAsync(bytes, 0, bytes.Length);
+            protected override bool TryComputeLength(out long length) { length = bytes.Length; return true; }
+            protected override void Dispose(bool disposing) { if (disposing) IsDisposed = true; base.Dispose(disposing); }
+        }
+
         /// <summary>
         ///     An HTTP server that answers every request with the same status and body.
         /// </summary>
