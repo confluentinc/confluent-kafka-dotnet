@@ -672,26 +672,65 @@ namespace Confluent.SchemaRegistry
             return schema;
         }
 
+        private readonly struct LatestWithMetadataCacheKey : IEquatable<LatestWithMetadataCacheKey>
+        {
+            private static readonly DictionaryEqualityComparer<string, string> MetadataComparer =
+                new DictionaryEqualityComparer<string, string>();
+
+            public string Subject { get; }
+            public IDictionary<string, string> Metadata { get; }
+            public bool IgnoreDeletedSchemas { get; }
+
+            public LatestWithMetadataCacheKey(string subject, IDictionary<string, string> metadata, bool ignoreDeletedSchemas)
+            {
+                Subject = subject;
+                Metadata = metadata;
+                IgnoreDeletedSchemas = ignoreDeletedSchemas;
+            }
+
+            public bool Equals(LatestWithMetadataCacheKey other)
+                => string.Equals(Subject, other.Subject, StringComparison.Ordinal)
+                   && IgnoreDeletedSchemas == other.IgnoreDeletedSchemas
+                   && MetadataComparer.Equals(Metadata, other.Metadata);
+
+            public override bool Equals(object obj)
+                => obj is LatestWithMetadataCacheKey other && Equals(other);
+
+            public override int GetHashCode()
+            {
+                unchecked
+                {
+                    int hash = Subject != null ? StringComparer.Ordinal.GetHashCode(Subject) : 0;
+                    hash = (hash * 397) ^ IgnoreDeletedSchemas.GetHashCode();
+                    hash = (hash * 397) ^ MetadataComparer.GetHashCode(Metadata);
+                    return hash;
+                }
+            }
+        }
+
         /// <inheritdoc/>
         public async Task<RegisteredSchema> GetLatestWithMetadataAsync(string subject,
             IDictionary<string, string> metadata, bool ignoreDeletedSchemas)
         {
-            var key = (subject, metadata, ignoreDeletedSchemas);
+            var lookupKey = new LatestWithMetadataCacheKey(subject, metadata, ignoreDeletedSchemas);
             RegisteredSchema schema;
-            if (!latestWithMetadataBySubject.TryGetValue(key, out schema))
+            if (!latestWithMetadataBySubject.TryGetValue(lookupKey, out schema))
             {
-                schema =  await restService.GetLatestWithMetadataAsync(subject, metadata, ignoreDeletedSchemas).ConfigureAwait(continueOnCapturedContext: false);
+                schema = await restService.GetLatestWithMetadataAsync(subject, metadata, ignoreDeletedSchemas).ConfigureAwait(continueOnCapturedContext: false);
                 MemoryCacheEntryOptions opts = new MemoryCacheEntryOptions();
                 if (latestCacheTtlSecs > 0)
                 {
                     opts.AbsoluteExpirationRelativeToNow = TimeSpan.FromSeconds(latestCacheTtlSecs);
                 }
 
-                latestWithMetadataBySubject.Set(key, schema, opts);
+                var cacheKey = new LatestWithMetadataCacheKey(
+                    subject,
+                    metadata != null ? new Dictionary<string, string>(metadata) : null,
+                    ignoreDeletedSchemas);
+                latestWithMetadataBySubject.Set(cacheKey, schema, opts);
             }
             return schema;
         }
-
 
         /// <inheritdoc/>
         public Task<List<string>> GetAllSubjectsAsync()
