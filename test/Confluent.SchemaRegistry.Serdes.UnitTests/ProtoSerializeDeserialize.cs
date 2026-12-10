@@ -730,5 +730,25 @@ namespace Confluent.SchemaRegistry.Serdes.UnitTests
             Assert.Equal(person.FavoriteNumber, result.FavoriteNumber);
         }
 
+        [Fact]
+        public async Task MultiTopicReuseEncodesCorrectSchemaIdPerSubject()
+        {
+            var mockClient = new Moq.Mock<ISchemaRegistryClient>();
+            mockClient.Setup(x => x.RegisterSchemaWithResponseAsync("topic-a-value", Moq.It.IsAny<Schema>(), Moq.It.IsAny<bool>()))
+                .Returns((string s, Schema sc, bool _) => Task.FromResult(new RegisteredSchema(s, 1, 301, sc.SchemaString, sc.SchemaType, sc.References)));
+            mockClient.Setup(x => x.RegisterSchemaWithResponseAsync("topic-b-value", Moq.It.IsAny<Schema>(), Moq.It.IsAny<bool>()))
+                .Returns((string s, Schema sc, bool _) => Task.FromResult(new RegisteredSchema(s, 1, 402, sc.SchemaString, sc.SchemaType, sc.References)));
+
+            var serializer = new ProtobufSerializer<Person>(mockClient.Object, new ProtobufSerializerConfig { SubjectNameStrategy = SubjectNameStrategy.Topic });
+            var person = new Person { Name = "alice", FavoriteColor = "blue", FavoriteNumber = 1, OneofString = "x" };
+
+            var bytesA1 = await serializer.SerializeAsync(person, new SerializationContext(MessageComponentType.Value, "topic-a"));
+            var bytesB1 = await serializer.SerializeAsync(person, new SerializationContext(MessageComponentType.Value, "topic-b"));
+            var bytesA2 = await serializer.SerializeAsync(person, new SerializationContext(MessageComponentType.Value, "topic-a"));
+
+            Assert.Equal(301, System.Net.IPAddress.NetworkToHostOrder(BitConverter.ToInt32(bytesA1, 1)));
+            Assert.Equal(402, System.Net.IPAddress.NetworkToHostOrder(BitConverter.ToInt32(bytesB1, 1)));
+            Assert.Equal(301, System.Net.IPAddress.NetworkToHostOrder(BitConverter.ToInt32(bytesA2, 1)));
+        }
     }
 }
