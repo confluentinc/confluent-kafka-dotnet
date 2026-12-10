@@ -196,6 +196,25 @@ namespace Confluent.SchemaRegistry.UnitTests.Rest.Authentication
             Assert.Equal("https://custom.endpoint.com/token?resource=foo&client_id=bar", result);
         }
 
+        [Fact]
+        public async Task Dispose_ClearsCachedTokenObjectSoNeedsInitOrRefreshReturnsTrue()
+        {
+            long exp = DateTimeOffset.UtcNow.AddHours(1).ToUnixTimeSeconds();
+            var fakeResponse = new HttpResponseMessage(System.Net.HttpStatusCode.OK)
+            {
+                Content = new StringContent($"{{\"access_token\":\"imds-tok\",\"expires_on\":\"{exp}\",\"expires_in\":\"3600\"}}")
+            };
+            using var handler = new CapturingHttpMessageHandler(fakeResponse, _ => { });
+            using var httpClient = new HttpClient(handler);
+            var provider = new AzureIMDSBearerAuthenticationHeaderValueProvider(
+                httpClient, "http://169.254.169.254/metadata/identity/oauth2/token", "lsrc-1", "pool-1", 0, 10, 50);
+
+            await provider.InitOrRefreshAsync();
+            Assert.False(provider.NeedsInitOrRefresh());
+
+            provider.Dispose();
+            Assert.True(provider.NeedsInitOrRefresh());
+        }
     }
 
     public class CapturingHttpMessageHandler : HttpMessageHandler
