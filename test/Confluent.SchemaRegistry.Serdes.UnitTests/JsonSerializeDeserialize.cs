@@ -2025,6 +2025,27 @@ namespace Confluent.SchemaRegistry.Serdes.UnitTests
                     $"Serialization threw exception of type {ex.GetType().FullName} instead of the expected {typeof(InvalidDataException).FullName}");
             }
         }
+
+        [Fact]
+        public async Task MultiTopicReuseEncodesCorrectSchemaIdPerSubject()
+        {
+            var mockClient = new Moq.Mock<ISchemaRegistryClient>();
+            mockClient.Setup(x => x.RegisterSchemaWithResponseAsync("topic-a-value", Moq.It.IsAny<Schema>(), Moq.It.IsAny<bool>()))
+                .Returns((string s, Schema sc, bool _) => Task.FromResult(new RegisteredSchema(s, 1, 101, sc.SchemaString, sc.SchemaType, sc.References)));
+            mockClient.Setup(x => x.RegisterSchemaWithResponseAsync("topic-b-value", Moq.It.IsAny<Schema>(), Moq.It.IsAny<bool>()))
+                .Returns((string s, Schema sc, bool _) => Task.FromResult(new RegisteredSchema(s, 1, 202, sc.SchemaString, sc.SchemaType, sc.References)));
+
+            var serializer = new JsonSerializer<Customer>(mockClient.Object, new JsonSerializerConfig { SubjectNameStrategy = SubjectNameStrategy.Topic });
+            var customer = new Customer { Name = "alice", FavoriteColor = "blue", FavoriteNumber = 1 };
+
+            var bytesA1 = await serializer.SerializeAsync(customer, new SerializationContext(MessageComponentType.Value, "topic-a"));
+            var bytesB1 = await serializer.SerializeAsync(customer, new SerializationContext(MessageComponentType.Value, "topic-b"));
+            var bytesA2 = await serializer.SerializeAsync(customer, new SerializationContext(MessageComponentType.Value, "topic-a"));
+
+            Assert.Equal(101, System.Net.IPAddress.NetworkToHostOrder(BitConverter.ToInt32(bytesA1, 1)));
+            Assert.Equal(202, System.Net.IPAddress.NetworkToHostOrder(BitConverter.ToInt32(bytesB1, 1)));
+            Assert.Equal(101, System.Net.IPAddress.NetworkToHostOrder(BitConverter.ToInt32(bytesA2, 1)));
+        }
     }
 
     class Customer

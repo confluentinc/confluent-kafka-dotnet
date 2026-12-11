@@ -55,12 +55,7 @@ namespace Confluent.SchemaRegistry.Serdes
         private bool skipKnownTypes = true;
         private ReferenceSubjectNameStrategyDelegate referenceSubjectNameStrategy;
 
-        /// <remarks>
-        ///     A given schema is uniquely identified by a schema id, even when
-        ///     registered against multiple subjects.
-        /// </remarks>
-        private SchemaId schemaId;
-
+        private readonly Dictionary<string, SchemaId> schemaIdsBySubject = new Dictionary<string, SchemaId>();
         private List<int> indexArray;
 
         /// <summary>
@@ -237,6 +232,7 @@ namespace Confluent.SchemaRegistry.Serdes
                 string fullname = value.Descriptor.FullName;
 
                 string subject;
+                SchemaId schemaId;
                 RegisteredSchema latestSchema;
                 await serdeMutex.WaitAsync().ConfigureAwait(continueOnCapturedContext: false);
                 try
@@ -250,7 +246,7 @@ namespace Confluent.SchemaRegistry.Serdes
                     {
                         schemaId = new SchemaId(SchemaType.Protobuf, latestSchema.Id, latestSchema.Guid, indexArray);
                     }
-                    else if (!subjectsRegistered.Contains(subject))
+                    else if (!schemaIdsBySubject.TryGetValue(subject, out schemaId))
                     {
                         var references =
                             await RegisterOrGetReferences(value.Descriptor.File, context, autoRegisterSchema, skipKnownTypes)
@@ -267,10 +263,8 @@ namespace Confluent.SchemaRegistry.Serdes
                                         SchemaType.Protobuf), ignoreDeletedSchemas: true, normalize: normalizeSchemas)
                                 .ConfigureAwait(continueOnCapturedContext: false);
 
-                        // note: different values for schemaId should never be seen here.
-                        // TODO: but fail fast may be better here.
-
                         schemaId = new SchemaId(SchemaType.Protobuf, outputSchema.Id, outputSchema.Guid, indexArray);
+                        schemaIdsBySubject[subject] = schemaId;
                         subjectsRegistered.Add(subject);
                     }
                 }

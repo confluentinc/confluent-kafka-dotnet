@@ -64,12 +64,7 @@ namespace Confluent.SchemaRegistry.Serdes
         
         private JsonSchemaValidator validator = new JsonSchemaValidator();
 
-        /// <remarks>
-        ///     A given schema is uniquely identified by a schema id, even when
-        ///     registered against multiple subjects.
-        /// </remarks>
-        private SchemaId schemaId;
-
+        private readonly Dictionary<string, SchemaId> schemaIdsBySubject = new Dictionary<string, SchemaId>();
         private JsonSchema schema;
         private string schemaText;
         private string schemaFullname;
@@ -208,6 +203,7 @@ namespace Confluent.SchemaRegistry.Serdes
             try
             {
                 string subject;
+                SchemaId schemaId;
                 RegisteredSchema latestSchema = null;
                 await serdeMutex.WaitAsync().ConfigureAwait(continueOnCapturedContext: false);
                 try
@@ -221,7 +217,7 @@ namespace Confluent.SchemaRegistry.Serdes
                     {
                         schemaId = new SchemaId(SchemaType.Json, latestSchema.Id, latestSchema.Guid);
                     }
-                    else if (!subjectsRegistered.Contains(subject))
+                    else if (!schemaIdsBySubject.TryGetValue(subject, out schemaId))
                     {
                         // first usage: register/get schema to check compatibility
                         var outputSchema = autoRegisterSchema
@@ -233,6 +229,7 @@ namespace Confluent.SchemaRegistry.Serdes
                                 .ConfigureAwait(continueOnCapturedContext: false);
 
                         schemaId = new SchemaId(SchemaType.Json, outputSchema.Id, outputSchema.Guid);
+                        schemaIdsBySubject[subject] = schemaId;
                         subjectsRegistered.Add(subject);
                     }
                 }
