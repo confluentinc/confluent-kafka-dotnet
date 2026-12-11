@@ -169,5 +169,42 @@ namespace Confluent.SchemaRegistry.UnitTests.Rest.Authentication
             Assert.Equal(1, provider.FetchCount);
             Assert.False(provider.NeedsInitOrRefresh());
         }
+
+        private sealed class PublicationOrderInspectingBearerProvider : BearerAuthenticationHeaderValueProvider
+        {
+            public PublicationOrderInspectingBearerProvider(HttpClient httpClient)
+                : base(httpClient, "cid", "csec", "scope", "https://example.com/token", "lsrc-1", "pool-1", 0, 10, 50)
+            {
+            }
+
+            protected override async Task<string> FetchToken(HttpRequestMessage request)
+            {
+                var fetched = await base.FetchToken(request);
+                if (!NeedsInitOrRefresh())
+                {
+                    Assert.Equal(fetched, GetAuthenticationHeader().Parameter);
+                }
+                return fetched;
+            }
+        }
+
+        [Fact]
+        public async Task FetchToken_PublishesTokenBeforeNeedsInitOrRefreshTurnsFalse_AndDisposesRequest()
+        {
+            HttpRequestMessage capturedRequest = null;
+            var fakeResponse = new HttpResponseMessage(System.Net.HttpStatusCode.OK)
+            {
+                Content = new StringContent("{\"access_token\":\"tok-123\",\"expires_in\":3600}")
+            };
+            using var handler = new CapturingHttpMessageHandler(fakeResponse, req => capturedRequest = req);
+            using var httpClient = new HttpClient(handler);
+            using var provider = new PublicationOrderInspectingBearerProvider(httpClient);
+
+            await provider.InitOrRefreshAsync();
+
+            Assert.Equal("tok-123", provider.GetAuthenticationHeader().Parameter);
+            Assert.NotNull(capturedRequest);
+            await Assert.ThrowsAsync<ObjectDisposedException>(() => capturedRequest.Content.ReadAsStringAsync());
+        }
     }
 }
