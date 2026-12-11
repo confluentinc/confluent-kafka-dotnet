@@ -1,0 +1,20 @@
+syntax = "proto3";
+
+package variantcontainers;
+
+import "confluent/meta.proto";
+import "confluent/type/variant.proto";
+
+// Tagged variants inside a repeated field and as map values, for ENCRYPT.
+message VariantList {
+  repeated .confluent.type.Variant items = 1 [(.confluent.field_meta) = { tags: ["PII"] }];
+}
+
+message VariantMap {
+  map<string, .confluent.type.Variant> by_key = 1 [(.confluent.field_meta) = { tags: ["PII"] }];
+}
+
+// A variant and nothing else, for untagged rules.
+message VariantOnly {
+  .confluent.type.Variant data = 1;
+}
