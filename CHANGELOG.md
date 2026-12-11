@@ -23,6 +23,13 @@
   with any strategy, including the default `Associated` strategy, no longer
   allocates a task
 
+## Fixes
+
+* Fix `ListConsumerGroupsAsync` aborting the process with a double free
+  (`free(): double free detected in tcache 2` on glibc) when the result contains
+  errors, for example when a broker cannot be reached. The per-broker errors
+  belong to the native result and were being destroyed twice (#2691).
+
 # 2.16.0
 
 ## New experimental features

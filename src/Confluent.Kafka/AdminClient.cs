@@ -293,7 +293,7 @@ namespace Confluent.Kafka
             {
                 IntPtr[] errorsPtrArr = new IntPtr[(int)errorCountPtr];
                 Marshal.Copy(errorsPtr, errorsPtrArr, 0, (int)errorCountPtr);
-                result.Errors = errorsPtrArr.Select(errorPtr => new Error(errorPtr)).ToList();
+                result.Errors = errorsPtrArr.Select(errorPtr => new Error(errorPtr, false)).ToList();
             }
 
             return result;
