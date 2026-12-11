@@ -213,7 +213,7 @@ namespace Confluent.SchemaRegistry.UnitTests
         /// <summary>
         ///     An HTTP server that answers every request with the same status and body.
         /// </summary>
-        private class StubHttpServer : IDisposable
+        internal class StubHttpServer : IDisposable
         {
             private readonly TcpListener listener;
             private readonly Task listenLoop;
