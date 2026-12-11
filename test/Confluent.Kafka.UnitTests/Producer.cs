@@ -34,5 +34,35 @@ namespace Confluent.Kafka.UnitTests
             var e = Assert.Throws<ArgumentNullException>(() => { var c = new ProducerBuilder<byte[], byte[]>(configWithNullValue).Build(); });
             Assert.Contains("sasl.password", e.Message);
         }
+
+        private sealed class NullKeyHeader : IHeader
+        {
+            public string Key => null;
+            public byte[] GetValueBytes() => new byte[] { 1 };
+        }
+
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+        private static WeakReference ProduceWithNullHeaderKeyAndReturnPayloadWeakRef(IProducer<byte[], byte[]> producer)
+        {
+            var payload = new byte[1024];
+            var headers = new Headers();
+            headers.Add(new NullKeyHeader());
+            Assert.Throws<ArgumentNullException>(() =>
+                producer.Produce("test-topic", new Message<byte[], byte[]> { Value = payload, Headers = headers }));
+            return new WeakReference(payload);
+        }
+
+        [Fact]
+        public void Produce_WhenHeaderMarshalingThrows_DoesNotLeakPinnedPayloadGcHandle()
+        {
+            using var producer = new ProducerBuilder<byte[], byte[]>(new ProducerConfig { BootstrapServers = "localhost:9092" }).Build();
+            var weakRef = ProduceWithNullHeaderKeyAndReturnPayloadWeakRef(producer);
+
+            GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, blocking: true);
+            GC.WaitForPendingFinalizers();
+            GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, blocking: true);
+
+            Assert.False(weakRef.IsAlive);
+        }
     }
 }

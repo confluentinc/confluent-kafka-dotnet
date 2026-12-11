@@ -324,38 +324,56 @@ namespace Confluent.Kafka.Impl
                 {
                     throw new Exception("Failed to create headers list.");
                 }
-                for (int x = 0; x < headers.Count; x++)
+                try
                 {
-                    var header = headers[x];
+                    for (int x = 0; x < headers.Count; x++)
+                    {
+                        var header = headers[x];
 
-                    if (header.Key == null)
-                    {
-                        throw new ArgumentNullException("Message header keys must not be null.");
-                    }
-                    byte[] keyBytes = System.Text.UTF8Encoding.UTF8.GetBytes(header.Key);
-                    GCHandle pinnedKey = GCHandle.Alloc(keyBytes, GCHandleType.Pinned);
-                    IntPtr keyPtr = pinnedKey.AddrOfPinnedObject();
-                    IntPtr valuePtr = IntPtr.Zero;
-                    GCHandle pinnedValue = default(GCHandle);
-                    if (header.GetValueBytes() != null)
-                    {
-                        pinnedValue = GCHandle.Alloc(header.GetValueBytes(), GCHandleType.Pinned);
-                        valuePtr = pinnedValue.AddrOfPinnedObject();
-                    }
-                    ErrorCode err = Librdkafka.headers_add(headersPtr, keyPtr, (IntPtr)keyBytes.Length, valuePtr, (IntPtr)(header.GetValueBytes() == null ? 0 : header.GetValueBytes().Length));
-                    // copies of key and value have been made in headers_list_add - pinned values are no longer referenced.
-                    pinnedKey.Free();
-                    if (header.GetValueBytes() != null)
-                    {
-                        pinnedValue.Free();
-                    }
-                    if (err != ErrorCode.NoError)
-                    {
-                        throw new KafkaException(CreatePossiblyFatalError(err, null));
+                        if (header.Key == null)
+                        {
+                            throw new ArgumentNullException("Message header keys must not be null.");
+                        }
+                        byte[] keyBytes = System.Text.UTF8Encoding.UTF8.GetBytes(header.Key);
+                        byte[] valBytes = header.GetValueBytes();
+                        GCHandle pinnedKey = default(GCHandle);
+                        GCHandle pinnedValue = default(GCHandle);
+                        try
+                        {
+                            pinnedKey = GCHandle.Alloc(keyBytes, GCHandleType.Pinned);
+                            IntPtr keyPtr = pinnedKey.AddrOfPinnedObject();
+                            IntPtr valuePtr = IntPtr.Zero;
+                            if (valBytes != null)
+                            {
+                                pinnedValue = GCHandle.Alloc(valBytes, GCHandleType.Pinned);
+                                valuePtr = pinnedValue.AddrOfPinnedObject();
+                            }
+                            ErrorCode err = Librdkafka.headers_add(headersPtr, keyPtr, (IntPtr)keyBytes.Length, valuePtr, (IntPtr)(valBytes == null ? 0 : valBytes.Length));
+                            // copies of key and value have been made in headers_list_add - pinned values are no longer referenced.
+                            if (err != ErrorCode.NoError)
+                            {
+                                throw new KafkaException(CreatePossiblyFatalError(err, null));
+                            }
+                        }
+                        finally
+                        {
+                            if (pinnedKey.IsAllocated)
+                            {
+                                pinnedKey.Free();
+                            }
+                            if (pinnedValue.IsAllocated)
+                            {
+                                pinnedValue.Free();
+                            }
+                        }
                     }
                 }
+                catch
+                {
+                    Librdkafka.headers_destroy(headersPtr);
+                    throw;
+                }
             }
-
             return headersPtr;
         }
 
@@ -373,37 +391,34 @@ namespace Confluent.Kafka.Impl
 
             var gchValue = default(GCHandle);
             var gchKey = default(GCHandle);
+            IntPtr headersPtr = IntPtr.Zero;
 
-            if (val == null)
+            if (val == null && (valOffset != 0 || valLength != 0))
             {
-                if (valOffset != 0 || valLength != 0)
-                {
-                    throw new ArgumentException("valOffset and valLength parameters must be 0 when producing null values.");
-                }
-            }
-            else
-            {
-                gchValue = GCHandle.Alloc(val, GCHandleType.Pinned);
-                pValue = Marshal.UnsafeAddrOfPinnedArrayElement(val, valOffset);
+                throw new ArgumentException("valOffset and valLength parameters must be 0 when producing null values.");
             }
 
-            if (key == null)
+            if (key == null && (keyOffset != 0 || keyLength != 0))
             {
-                if (keyOffset != 0 || keyLength != 0)
-                {
-                    throw new ArgumentException("keyOffset and keyLength parameters must be 0 when producing null key values.");
-                }
+                throw new ArgumentException("keyOffset and keyLength parameters must be 0 when producing null key values.");
             }
-            else
-            {
-                gchKey = GCHandle.Alloc(key, GCHandleType.Pinned);
-                pKey = Marshal.UnsafeAddrOfPinnedArrayElement(key, keyOffset);
-            }
-
-            IntPtr headersPtr = marshalHeaders(headers);
 
             try
             {
+                if (val != null)
+                {
+                    gchValue = GCHandle.Alloc(val, GCHandleType.Pinned);
+                    pValue = Marshal.UnsafeAddrOfPinnedArrayElement(val, valOffset);
+                }
+
+                if (key != null)
+                {
+                    gchKey = GCHandle.Alloc(key, GCHandleType.Pinned);
+                    pKey = Marshal.UnsafeAddrOfPinnedArrayElement(key, keyOffset);
+                }
+
+                headersPtr = marshalHeaders(headers);
+
                 var errorCode = Librdkafka.produceva(
                     handle,
                     topic,
@@ -435,12 +450,12 @@ namespace Confluent.Kafka.Impl
             }
             finally
             {
-                if (val != null)
+                if (gchValue.IsAllocated)
                 {
                     gchValue.Free();
                 }
 
-                if (key != null)
+                if (gchKey.IsAllocated)
                 {
                     gchKey.Free();
                 }
