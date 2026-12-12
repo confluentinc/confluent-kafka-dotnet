@@ -70,13 +70,18 @@ namespace Confluent.SchemaRegistry.UnitTests.Encryption
             {
                 oldClient.Dispose();
             }
-            clientsField.SetValue(rest, new List<HttpClient>
+            using var injectedClient = new HttpClient(handler, disposeHandler: false)
             {
-                new HttpClient(handler, disposeHandler: false) { BaseAddress = new Uri("http://localhost:8081/") }
-            });
+                BaseAddress = new Uri("http://localhost:8081/")
+            };
+            clientsField.SetValue(rest, new List<HttpClient> { injectedClient });
 
             var inFlight = client.GetKekAsync("kek1", ignoreDeletedKeks: false);
             await requestStarted.Task;
+
+            // Detach the injected HttpClient before disposing so HttpClient.Dispose() does not
+            // cancel the in-flight response across TFMs, isolating cacheMutex disposal behavior.
+            clientsField.SetValue(rest, new List<HttpClient>());
 
             // Dispose while GetKekAsync holds cacheMutex across the in-flight HTTP call.
             client.Dispose();
