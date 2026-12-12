@@ -215,6 +215,43 @@ namespace Confluent.SchemaRegistry.UnitTests.Rest.Authentication
             provider.Dispose();
             Assert.True(provider.NeedsInitOrRefresh());
         }
+
+        private sealed class PublicationOrderInspectingImdsProvider : AzureIMDSBearerAuthenticationHeaderValueProvider
+        {
+            public bool NeedsInitImmediatelyAfterFetch { get; private set; }
+            public string HeaderParameterImmediatelyAfterFetch { get; private set; }
+
+            public PublicationOrderInspectingImdsProvider(HttpClient httpClient)
+                : base(httpClient, "http://169.254.169.254/metadata/identity/oauth2/token", "lsrc-1", "pool-1", 0, 10, 50)
+            {
+            }
+
+            protected override async Task<string> FetchToken(HttpRequestMessage request)
+            {
+                var fetched = await base.FetchToken(request);
+                NeedsInitImmediatelyAfterFetch = NeedsInitOrRefresh();
+                HeaderParameterImmediatelyAfterFetch = GetAuthenticationHeader().Parameter;
+                return fetched;
+            }
+        }
+
+        [Fact]
+        public async Task FetchToken_PublishesAccessTokenBeforeNeedsInitOrRefreshTurnsFalse()
+        {
+            long exp = DateTimeOffset.UtcNow.AddHours(1).ToUnixTimeSeconds();
+            var fakeResponse = new HttpResponseMessage(System.Net.HttpStatusCode.OK)
+            {
+                Content = new StringContent($"{{\"access_token\":\"imds-tok\",\"expires_on\":\"{exp}\",\"expires_in\":\"3600\"}}")
+            };
+            using var handler = new CapturingHttpMessageHandler(fakeResponse, _ => { });
+            using var httpClient = new HttpClient(handler);
+            using var provider = new PublicationOrderInspectingImdsProvider(httpClient);
+
+            await provider.InitOrRefreshAsync();
+
+            Assert.False(provider.NeedsInitImmediatelyAfterFetch);
+            Assert.Equal("imds-tok", provider.HeaderParameterImmediatelyAfterFetch);
+        }
     }
 
     public class CapturingHttpMessageHandler : HttpMessageHandler
