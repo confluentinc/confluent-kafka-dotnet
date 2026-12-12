@@ -647,5 +647,139 @@ namespace Confluent.SchemaRegistry.UnitTests
                 Assert.Equal(40403, ex.ErrorCode);
             }
         }
+
+        private sealed class CountingHandler : System.Net.Http.HttpMessageHandler
+        {
+            private readonly Func<int, Task<System.Net.Http.HttpResponseMessage>> onSend;
+            public int CallCount;
+
+            public CountingHandler(Func<int, Task<System.Net.Http.HttpResponseMessage>> onSend = null)
+            {
+                this.onSend = onSend;
+            }
+
+            protected override Task<System.Net.Http.HttpResponseMessage> SendAsync(
+                System.Net.Http.HttpRequestMessage request, System.Threading.CancellationToken cancellationToken)
+            {
+                var count = System.Threading.Interlocked.Increment(ref CallCount);
+                if (onSend != null)
+                {
+                    return onSend(count);
+                }
+
+                return Task.FromResult(new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.OK)
+                {
+                    Content = new System.Net.Http.StringContent(
+                        "{\"subject\":\"orders-value\",\"version\":1,\"id\":42,\"schema\":\"\\\"string\\\"\"}",
+                        System.Text.Encoding.UTF8,
+                        "application/json")
+                });
+            }
+        }
+
+        private static CachedSchemaRegistryClient CreateClientWithHandler(System.Net.Http.HttpMessageHandler handler)
+        {
+            var client = new CachedSchemaRegistryClient(new SchemaRegistryConfig { Url = "http://localhost:8081" });
+            var restField = typeof(CachedSchemaRegistryClient).GetField("restService", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+            var rest = (RestService)restField.GetValue(client);
+            var clientsField = typeof(RestService).GetField("clients", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+            var oldClients = (System.Collections.Generic.List<System.Net.Http.HttpClient>)clientsField.GetValue(rest);
+            foreach (var oldClient in oldClients)
+            {
+                oldClient.Dispose();
+            }
+            clientsField.SetValue(rest, new System.Collections.Generic.List<System.Net.Http.HttpClient>
+            {
+                new System.Net.Http.HttpClient(handler, disposeHandler: false) { BaseAddress = new Uri("http://localhost:8081/") }
+            });
+            return client;
+        }
+
+        [Fact]
+        public async Task GetLatestWithMetadataAsync_HitsCacheForStructurallyEqualDictionaries()
+        {
+            using var handler = new CountingHandler();
+            using var client = CreateClientWithHandler(handler);
+
+            var s1 = await client.GetLatestWithMetadataAsync(
+                "orders-value",
+                new System.Collections.Generic.Dictionary<string, string> { ["env"] = "prod", ["tier"] = "gold" },
+                ignoreDeletedSchemas: true);
+            var s2 = await client.GetLatestWithMetadataAsync(
+                "orders-value",
+                new System.Collections.Generic.Dictionary<string, string> { ["tier"] = "gold", ["env"] = "prod" },
+                ignoreDeletedSchemas: true);
+
+            Assert.Equal(42, s1.Id);
+            Assert.Equal(42, s2.Id);
+            Assert.Equal(1, handler.CallCount);
+        }
+
+        [Fact]
+        public async Task GetLatestWithMetadataAsync_DoesNotCollideWithCaseInsensitiveLookupDictionary()
+        {
+            using var handler = new CountingHandler(count => Task.FromResult(new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.OK)
+            {
+                Content = new System.Net.Http.StringContent(
+                    "{\"subject\":\"orders-value\",\"version\":1,\"id\":" + (40 + count) + ",\"schema\":\"\\\"string\\\"\"}",
+                    System.Text.Encoding.UTF8,
+                    "application/json")
+            }));
+            using var client = CreateClientWithHandler(handler);
+
+            var s1 = await client.GetLatestWithMetadataAsync(
+                "orders-value",
+                new System.Collections.Generic.Dictionary<string, string> { ["a"] = "A", ["A"] = "A" },
+                ignoreDeletedSchemas: true);
+            var s2 = await client.GetLatestWithMetadataAsync(
+                "orders-value",
+                new System.Collections.Generic.Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { ["a"] = "A", ["z"] = "z" },
+                ignoreDeletedSchemas: true);
+
+            Assert.Equal(41, s1.Id);
+            Assert.Equal(42, s2.Id);
+            Assert.Equal(2, handler.CallCount);
+        }
+
+        [Fact]
+        public async Task GetLatestWithMetadataAsync_SnapshotsMetadataBeforeRestRequest()
+        {
+            var entered = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var release = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            using var handler = new CountingHandler(async count =>
+            {
+                if (count == 1)
+                {
+                    entered.TrySetResult(true);
+                    await release.Task.ConfigureAwait(false);
+                }
+                return new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.OK)
+                {
+                    Content = new System.Net.Http.StringContent(
+                        "{\"subject\":\"orders-value\",\"version\":1,\"id\":" + (100 + count) + ",\"schema\":\"\\\"string\\\"\"}",
+                        System.Text.Encoding.UTF8,
+                        "application/json")
+                };
+            });
+            using var client = CreateClientWithHandler(handler);
+
+            var metadata = new System.Collections.Generic.Dictionary<string, string> { ["env"] = "prod" };
+            var firstCall = client.GetLatestWithMetadataAsync("orders-value", metadata, ignoreDeletedSchemas: true);
+            await entered.Task;
+
+            // Mutate caller's dictionary while REST call is in flight.
+            metadata["env"] = "dev";
+            release.TrySetResult(true);
+
+            var sProd = await firstCall;
+            var sDev = await client.GetLatestWithMetadataAsync(
+                "orders-value",
+                new System.Collections.Generic.Dictionary<string, string> { ["env"] = "dev" },
+                ignoreDeletedSchemas: true);
+
+            Assert.Equal(101, sProd.Id);
+            Assert.Equal(102, sDev.Id);
+            Assert.Equal(2, handler.CallCount);
+        }
     }
 }
