@@ -260,16 +260,22 @@ namespace Confluent.SchemaRegistry.UnitTests
                 new HttpClient(handler, disposeHandler: false) { BaseAddress = new Uri("http://localhost:8081/") }
             });
 
-            var sw = System.Diagnostics.Stopwatch.StartNew();
+            var retryDelays = new List<int>();
+            var retryDelayProp = typeof(RestService).GetProperty("RetryDelayAsync", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+            retryDelayProp.SetValue(restService, new Func<int, Task>(delayMs =>
+            {
+                retryDelays.Add(delayMs);
+                return Task.CompletedTask;
+            }));
+
             await Assert.ThrowsAsync<SchemaRegistryException>(() => restService.GetSubjectsAsync());
-            sw.Stop();
 
             Assert.Equal(2, trackedContents.Count);
             Assert.True(trackedContents[0].IsDisposed);
             Assert.True(trackedContents[1].IsDisposed);
-            // With maxRetries = 2 (1 backoff sleep <= 1000ms between attempt 1 and attempt 2),
-            // a second wasted backoff sleep after attempt 2 would push elapsed time well past 1500ms.
-            Assert.True(sw.ElapsedMilliseconds < 1500, $"Expected < 1500ms without post-final-attempt backoff, got {sw.ElapsedMilliseconds}ms");
+            // Two attempts should perform exactly one backoff delay between attempt 1 and attempt 2,
+            // and skip any backoff after the final failed attempt.
+            Assert.Single(retryDelays);
         }
 
         private sealed class DelegateHandler : HttpMessageHandler

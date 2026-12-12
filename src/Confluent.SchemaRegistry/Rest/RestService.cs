@@ -490,6 +490,8 @@ namespace Confluent.SchemaRegistry
             throw new HttpRequestException(aggregatedErrorMessage, innerException);
         }
 
+        internal Func<int, Task> RetryDelayAsync { get; set; } = delayMs => Task.Delay(delayMs);
+
         private async Task<HttpResponseMessage> SendRequest(
             HttpClient client, Func<Task<HttpRequestMessage>> createRequest)
         {
@@ -514,7 +516,7 @@ namespace Confluent.SchemaRegistry
                     // timeout (TaskCanceledException / OperationCanceledException).
                     // Once retries are exhausted the exception propagates so the
                     // caller can fail over to the next URL.
-                    await Task.Delay(RetryUtility.CalculateRetryDelay(retriesWaitMs, retriesMaxWaitMs, i))
+                    await RetryDelayAsync(RetryUtility.CalculateRetryDelay(retriesWaitMs, retriesMaxWaitMs, i))
                         .ConfigureAwait(false);
                     continue;
                 }
@@ -526,7 +528,7 @@ namespace Confluent.SchemaRegistry
 
                 response.Dispose();
                 response = null;
-                await Task.Delay(RetryUtility.CalculateRetryDelay(retriesWaitMs, retriesMaxWaitMs, i))
+                await RetryDelayAsync(RetryUtility.CalculateRetryDelay(retriesWaitMs, retriesMaxWaitMs, i))
                     .ConfigureAwait(false);
             }
             return response;
