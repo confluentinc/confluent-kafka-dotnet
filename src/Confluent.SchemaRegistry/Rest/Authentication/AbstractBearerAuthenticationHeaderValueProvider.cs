@@ -74,6 +74,14 @@ namespace Confluent.SchemaRegistry
         /// </summary>
         /// <returns>An HTTP request message configured for token acquisition.</returns>
         protected abstract HttpRequestMessage CreateTokenRequest();
+        /// <summary>
+        /// Publishes the raw bearer token string before subclass metadata/expiry state is made visible.
+        /// </summary>
+        /// <param name="value">The fetched bearer access token.</param>
+        protected void SetToken(string value)
+        {
+            token = value;
+        }
 
         private async Task GenerateToken()
         {
@@ -81,8 +89,8 @@ namespace Confluent.SchemaRegistry
             {
                 try
                 {
-                    var request = CreateTokenRequest();
-                    token = await FetchToken(request);
+                    using var request = CreateTokenRequest();
+                    token = await FetchToken(request).ConfigureAwait(false);
                     return;
                 }
                 catch (Exception e)

@@ -79,9 +79,11 @@ namespace Confluent.SchemaRegistry
             using var response = await httpClient.SendAsync(request).ConfigureAwait(continueOnCapturedContext: false);
             response.EnsureSuccessStatusCode();
             var tokenResponse = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
-            tokenObject = JObject.Parse(tokenResponse).ToObject<AzureIMDSBearerToken>(JsonSerializer.Create());
-            tokenObject.ExpiryTime = DateTimeOffset.UtcNow.ToUnixTimeSeconds() + (int)(tokenObject.ExpiresIn * tokenExpiryThreshold);
-            return tokenObject.AccessToken;
+            var fetchedToken = JObject.Parse(tokenResponse).ToObject<AzureIMDSBearerToken>(JsonSerializer.Create());
+            fetchedToken.ExpiryTime = DateTimeOffset.UtcNow.ToUnixTimeSeconds() + (int)(fetchedToken.ExpiresIn * tokenExpiryThreshold);
+            SetToken(fetchedToken.AccessToken);
+            tokenObject = fetchedToken;
+            return fetchedToken.AccessToken;
         }
 
         /// <inheritdoc/>
@@ -92,6 +94,13 @@ namespace Confluent.SchemaRegistry
             request.Headers.Add("Metadata", "true");
 
             return request;
+        }
+
+        /// <inheritdoc/>
+        protected override void DisposeSecrets()
+        {
+            base.DisposeSecrets();
+            tokenObject = null;
         }
     }
 }
