@@ -19,8 +19,8 @@
 
 using System;
 using System.Collections.Concurrent;
+using System.Collections.Generic;
 using System.Threading.Tasks;
-
 namespace Confluent.Shared.CollectionUtils;
 
 /// <summary>
@@ -73,8 +73,9 @@ internal static class ConcurrentDictionaryExtensions
                     // is finalized, although this caller gets it below.
                     _ = tcs.Task.Exception;
 
-                    // Remove the entry to allow retries on failure.
-                    dictionary.TryRemove(key, out _);
+                    // Remove only this failed entry so a newer replacement isn't evicted.
+                    ((ICollection<KeyValuePair<TKey, Task<TValue>>>)dictionary)
+                        .Remove(new KeyValuePair<TKey, Task<TValue>>(key, tcs.Task));
                     throw;
                 }
             }
