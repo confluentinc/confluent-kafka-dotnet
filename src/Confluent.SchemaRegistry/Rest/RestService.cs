@@ -377,8 +377,10 @@ namespace Confluent.SchemaRegistry
                                 throw new HttpRequestException($"Unauthorized", e);
                             }
                         }
-
-                        throw new SchemaRegistryException(message, response.StatusCode, errorCode);
+                        var statusCode = response.StatusCode;
+                        response.Dispose();
+                        response = null;
+                        throw new SchemaRegistryException(message, statusCode, errorCode);
                     }
 
                     if (!firstError)
@@ -488,11 +490,14 @@ namespace Confluent.SchemaRegistry
             throw new HttpRequestException(aggregatedErrorMessage, innerException);
         }
 
+        internal Func<int, Task> RetryDelayAsync { get; set; } = delayMs => Task.Delay(delayMs);
+
         private async Task<HttpResponseMessage> SendRequest(
             HttpClient client, Func<Task<HttpRequestMessage>> createRequest)
         {
+            int attempts = Math.Max(1, maxRetries);
             HttpResponseMessage response = null;
-            for (int i = 0; i < maxRetries; i++)
+            for (int i = 0; i < attempts; i++)
             {
                 try
                 {
@@ -504,24 +509,26 @@ namespace Confluent.SchemaRegistry
                         .SendAsync(request)
                         .ConfigureAwait(continueOnCapturedContext: false);
                 }
-                catch (Exception e) when (IsRetriableException(e) && i < maxRetries - 1)
+                catch (Exception e) when (IsRetriableException(e) && i < attempts - 1)
                 {
                     // The request failed before a response was received: a
                     // connection failure (HttpRequestException) or a request
                     // timeout (TaskCanceledException / OperationCanceledException).
                     // Once retries are exhausted the exception propagates so the
                     // caller can fail over to the next URL.
-                    await Task.Delay(RetryUtility.CalculateRetryDelay(retriesWaitMs, retriesMaxWaitMs, i))
+                    await RetryDelayAsync(RetryUtility.CalculateRetryDelay(retriesWaitMs, retriesMaxWaitMs, i))
                         .ConfigureAwait(false);
                     continue;
                 }
 
-                if (IsSuccess((int)response.StatusCode) || !IsRetriable((int)response.StatusCode))
+                if (IsSuccess((int)response.StatusCode) || !IsRetriable((int)response.StatusCode) || i == attempts - 1)
                 {
                     return response;
                 }
 
-                await Task.Delay(RetryUtility.CalculateRetryDelay(retriesWaitMs, retriesMaxWaitMs, i))
+                response.Dispose();
+                response = null;
+                await RetryDelayAsync(RetryUtility.CalculateRetryDelay(retriesWaitMs, retriesMaxWaitMs, i))
                     .ConfigureAwait(false);
             }
             return response;
