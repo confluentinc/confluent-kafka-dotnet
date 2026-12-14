@@ -42,7 +42,7 @@ namespace Confluent.SchemaRegistry.Encryption
         private readonly IDictionary<DekId, RegisteredDek> deks = new Dictionary<DekId, RegisteredDek>();
 
         private readonly SemaphoreSlim cacheMutex = new SemaphoreSlim(1);
-
+        private int disposed;
         /// <summary>
         ///     The default timeout value for Schema Registry REST API calls.
         /// </summary>
@@ -455,10 +455,13 @@ namespace Confluent.SchemaRegistry.Encryption
         /// </param>
         protected virtual void Dispose(bool disposing)
         {
-            if (disposing)
+            if (disposing && Interlocked.Exchange(ref disposed, 1) == 0)
             {
                 restService.Dispose();
-                cacheMutex.Dispose();
+                // Do not dispose cacheMutex here: AvailableWaitHandle is never accessed (so no
+                // kernel handle is allocated), and disposing it concurrently with an in-flight
+                // GetKekAsync/GetDekAsync/CreateDekAsync throws ObjectDisposedException from
+                // finally { cacheMutex.Release(); }.
             }
         }
     }
