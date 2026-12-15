@@ -15,6 +15,11 @@
   The delegate and `AssociatedNameStrategy.GetSubjectNameAsync` were introduced
   in 2.14.0.
 
+## Fixes
+
+* Fix a `NullReferenceException` when reading `IClient.Name` from a log handler while a
+  consumer, producer or admin client is still being constructed  
+
 ## Enhancements
 
 * Reduce per-message allocations in Schema Registry serializers and
