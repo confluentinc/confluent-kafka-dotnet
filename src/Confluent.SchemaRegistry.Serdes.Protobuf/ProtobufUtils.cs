@@ -141,6 +141,18 @@ namespace Confluent.SchemaRegistry.Serdes
             }
             else if (message is IMessage)
             {
+                if (IsVariantMessage(((IMessage)message).Descriptor))
+                {
+                    // A variant is one value to a field transform, so ENCRYPT can encrypt it. A
+                    // transform that hands it back as is (CEL_FIELD skips a record) walks it as before.
+                    object transformed = await TransformVariant(ctx, fieldContext, (IMessage)message,
+                        fieldTransform).ConfigureAwait(false);
+                    if (!ReferenceEquals(transformed, message))
+                    {
+                        return transformed;
+                    }
+                }
+
                 IMessage copy = Copy((IMessage)message);
                 string messageFullName = copy.Descriptor.FullName;
                 if (!messageFullName.StartsWith("."))
@@ -270,12 +282,40 @@ namespace Confluent.SchemaRegistry.Serdes
         ///     Message types a CEL rule works with as a single value rather than as a record.
         ///
         ///     Avro carries the same concepts as logical types on a primitive, so the field is a
-        ///     leaf there and a CEL_FIELD rule reaches it. Variant is deliberately absent: it is
-        ///     a record in Avro too, so skipping it is the behaviour that matches, and a variant
-        ///     is reached with a message-level CEL rule instead.
+        ///     leaf there and a CEL_FIELD rule reaches it. Variant is not one of them: it stays a
+        ///     record to CEL, as in Avro, and is reached with a message-level CEL rule. A field
+        ///     transform does see it as one value, through <see cref="TransformVariant" />.
         /// </summary>
         private const string CelDecimalTypeName = "confluent.type.Decimal";
         private const string CelTimestampTypeName = "google.protobuf.Timestamp";
+        private const string VariantTypeName = "confluent.type.Variant";
+
+        private static bool IsVariantMessage(MessageDescriptor desc) =>
+            desc != null && desc.FullName == VariantTypeName;
+
+        /// <summary>
+        ///     Hands a whole variant message to the field transform when the field's tags match
+        ///     the rule, and returns what the transform returns; otherwise the message itself.
+        /// </summary>
+        private static async Task<object> TransformVariant(RuleContext ctx,
+            RuleContext.FieldContext fieldContext, IMessage message, IFieldTransform fieldTransform)
+        {
+            if (fieldContext == null)
+            {
+                return message;
+            }
+
+            ISet<string> ruleTags = ctx.Rule.Tags ?? new HashSet<string>();
+            ISet<string> intersect = new HashSet<string>(fieldContext.Tags);
+            intersect.IntersectWith(ruleTags);
+            if (ruleTags.Count != 0 && intersect.Count == 0)
+            {
+                return message;
+            }
+
+            return await fieldTransform.Transform(ctx, fieldContext, message)
+                .ConfigureAwait(continueOnCapturedContext: false);
+        }
 
         internal static bool IsCelLeafMessage(MessageDescriptor desc) =>
             desc != null && (desc.FullName == CelDecimalTypeName

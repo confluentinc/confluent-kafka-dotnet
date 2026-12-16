@@ -172,6 +172,11 @@ namespace Confluent.SchemaRegistry.Serdes
                         return VariantLogicalType.ToBaseRecord(variant, recordSchema);
                     }
 
+                    if (value is VariantBytes raw && IsVariantRecord(recordSchema))
+                    {
+                        return VariantLogicalType.ToBaseRecord(raw, recordSchema);
+                    }
+
                     if (!(value is GenericRecord record))
                     {
                         return value;
@@ -241,7 +246,7 @@ namespace Confluent.SchemaRegistry.Serdes
             switch (branch.Tag)
             {
                 case Avro.Schema.Type.Record:
-                    return value is Variant
+                    return value is Variant || value is VariantBytes
                         ? IsVariantRecord(branch)
                         : value is GenericRecord rec
                           && rec.Schema.Fullname == ((RecordSchema)branch).Fullname;
@@ -440,6 +445,62 @@ namespace Confluent.SchemaRegistry.Serdes
             }
         }
 
+        // A generic record's collections become arrays for the writer anyway; a specific
+        // record's typed collection properties must keep their element type.
+        private static bool InGenericRecord(RuleContext ctx) =>
+            ctx.CurrentField()?.ContainingMessage is GenericRecord;
+
+        /// <summary>
+        ///     Replaces each <see cref="VariantBytes" /> left after the read rules with its
+        ///     <see cref="Variant" />, which validates it: a variant no rule decrypted fails here.
+        ///     Records, lists and maps are updated in place.
+        /// </summary>
+        internal static object CheckVariants(object value)
+        {
+            switch (value)
+            {
+                case VariantBytes raw:
+                    return raw.ToVariant();
+                case GenericRecord record:
+                    foreach (Field field in record.Schema.Fields)
+                    {
+                        if (record.TryGetValue(field.Name, out object fieldValue))
+                        {
+                            object checkedValue = CheckVariants(fieldValue);
+                            if (!ReferenceEquals(checkedValue, fieldValue))
+                            {
+                                record.Add(field.Pos, checkedValue);
+                            }
+                        }
+                    }
+                    return record;
+                case byte[] _:
+                    return value;
+                case IList list:
+                    for (int i = 0; i < list.Count; i++)
+                    {
+                        object checkedValue = CheckVariants(list[i]);
+                        if (!ReferenceEquals(checkedValue, list[i]))
+                        {
+                            list[i] = checkedValue;
+                        }
+                    }
+                    return list;
+                case IDictionary map:
+                    foreach (object key in new ArrayList(map.Keys))
+                    {
+                        object checkedValue = CheckVariants(map[key]);
+                        if (!ReferenceEquals(checkedValue, map[key]))
+                        {
+                            map[key] = checkedValue;
+                        }
+                    }
+                    return map;
+                default:
+                    return value;
+            }
+        }
+
         /// <summary>
         ///     Narrows the field context's descriptor to the slot being walked, so a leaf inside a
         ///     container sees its own schema rather than the container's.
@@ -489,6 +550,11 @@ namespace Confluent.SchemaRegistry.Serdes
                     ArraySchema a = (ArraySchema)schema;
                     // An element's slot is its own schema, not the array's.
                     SetSlotSchema(ctx, a.ItemSchema);
+                    if (message is IList list && !(message is List<object>) && InGenericRecord(ctx))
+                    {
+                        // A transformed element (VariantBytes, an inner list) may not fit a typed list, at any depth.
+                        message = list.Cast<object>().ToList();
+                    }
                     var arrayTransformer = (int index, object elem) =>
                         Transform(ctx, a.ItemSchema, elem, fieldTransform);
                     return await Utils.TransformEnumerableAsync(message, arrayTransformer).ConfigureAwait(false);
@@ -500,6 +566,16 @@ namespace Confluent.SchemaRegistry.Serdes
                     MapSchema ms = (MapSchema)schema;
                     // A value's slot is its own schema, not the map's.
                     SetSlotSchema(ctx, ms.ValueSchema);
+                    if (message is IDictionary map && !(message is Dictionary<string, object>) && InGenericRecord(ctx))
+                    {
+                        // As for an array: a transformed value may not fit a typed dictionary.
+                        var entries = new Dictionary<string, object>(map.Count);
+                        foreach (DictionaryEntry entry in map)
+                        {
+                            entries[System.Convert.ToString(entry.Key)] = entry.Value;
+                        }
+                        message = entries;
+                    }
                     var mapTransformer = (object key, object value) =>
                         Transform(ctx, ms.ValueSchema, value, fieldTransform);
                     return await Utils.TransformDictionaryAsync(message, mapTransformer).ConfigureAwait(false);
