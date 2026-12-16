@@ -892,6 +892,20 @@ namespace Confluent.Kafka.Impl
             }
         }
 
+        internal void StoreOffset(TopicPartitionOffset offset)
+        {
+            ThrowIfHandleClosed();
+
+            IntPtr cOffsets = GetCTopicPartitionList([offset]);
+            ErrorCode err = Librdkafka.offsets_store(handle, cOffsets);
+            Librdkafka.topic_partition_list_destroy(cOffsets);
+
+            if (err != ErrorCode.NoError)
+            {
+                throw new KafkaException(CreatePossiblyFatalError(err, null));
+            }
+        }
+
         internal void StoreOffsets(IEnumerable<TopicPartitionOffset> offsets)
         {
             ThrowIfHandleClosed();
