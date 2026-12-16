@@ -1910,6 +1910,46 @@ namespace Confluent.SchemaRegistry.Serdes.UnitTests
         }
 
         [Fact]
+        public async Task GenericRecordFieldEncryptionVariantTwoRules()
+        {
+            // Two ENCRYPT rules on one variant: after the outer layer is decrypted the bytes are still
+            // ciphertext, and only the last rule's output is a variant. Repeated, as the ciphertext is random.
+            var schemaStr = "{\"type\":\"record\",\"name\":\"User\",\"namespace\":\"example.avro\",\"fields\":[" +
+                "{\"name\":\"payload\",\"confluent:tags\":[\"PII\",\"PII2\"],\"type\":" + VariantRecordSchema + "}]}";
+            Rule Encrypt(string name, string tag) => new Rule(name, RuleKind.Transform, RuleMode.WriteRead, "ENCRYPT",
+                new HashSet<string> { tag }, new Dictionary<string, string>
+                {
+                    ["encrypt.kek.name"] = "kek1",
+                    ["encrypt.kms.type"] = "local-kms",
+                    ["encrypt.kms.key.id"] = "mykey"
+                });
+            var schema = new RegisteredSchema("topic-value", 1, 1, schemaStr, SchemaType.Avro, null);
+            schema.RuleSet = new RuleSet(new List<Rule>(),
+                new List<Rule> { Encrypt("encryptPII", "PII"), Encrypt("encryptPII2", "PII2") });
+            store[schemaStr] = 1;
+            subjectStore["topic-value"] = new List<RegisteredSchema> { schema };
+            var config = new AvroSerializerConfig { AutoRegisterSchemas = false, UseLatestVersion = true };
+            config.Set("rules.secret", "mysecret");
+            RuleRegistry ruleRegistry = new RuleRegistry();
+            ruleRegistry.RegisterExecutor(new FieldEncryptionExecutor(dekRegistryClient, clock));
+            var serializer = new AvroSerializer<GenericRecord>(schemaRegistryClient, config, ruleRegistry);
+            var deserializer = new AvroDeserializer<GenericRecord>(schemaRegistryClient, null, ruleRegistry);
+            var recordSchema = (RecordSchema)Avro.Schema.Parse(schemaStr);
+            var context = new SerializationContext(MessageComponentType.Value, testTopic, new Headers());
+
+            for (int i = 0; i < 30; i++)
+            {
+                var variant = Variant.ParseJson("{\"ssn\":\"123-45-6789\"}");
+                var user = new GenericRecord(recordSchema);
+                user.Add("payload", variant);
+                var bytes = await serializer.SerializeAsync(user, context);
+                AssertEncrypted(variant, ReadRawPayload(RawVariantRecordSchema, bytes));
+                var result = await deserializer.DeserializeAsync(bytes, false, context);
+                AssertSameVariant(variant, result["payload"]);
+            }
+        }
+
+        [Fact]
         public async Task GenericRecordFieldEncryptionVariantWithMigration()
         {
             var rule1To2 = "$merge([$sift($, function($v, $k) {$k != 'name'}), {'full_name': $.'name'}])";

@@ -111,15 +111,13 @@ namespace Confluent.SchemaRegistry.Serdes
                 // With read rules to run, an encrypted variant decodes unchecked for them to
                 // decrypt; whatever is still unchecked after them is validated below.
                 bool readRules = HasDomainRules(latestSchema ?? writerSchemaJson);
-                bool keptUnchecked = false;
                 DatumReader<GenericRecord> datumReader;
                 if (migrations.Count > 0)
                 {
                     using (var stream = new ReadOnlyMemoryStream(payload))
                     {
                         var reader = new GenericReader<GenericRecord>(writerSchema, writerSchema);
-                        data = Decode(() => reader.Read(default(GenericRecord), new BinaryDecoder(stream)),
-                            readRules, ref keptUnchecked);
+                        data = Decode(() => reader.Read(default(GenericRecord), new BinaryDecoder(stream)), readRules);
                     }
 
                     string jsonString;
@@ -143,8 +141,7 @@ namespace Confluent.SchemaRegistry.Serdes
                     Avro.IO.Decoder decoder = new JsonDecoder(readerSchema, json.ToString(Formatting.None));
 
                     datumReader = new GenericReader<GenericRecord>(readerSchema, readerSchema);
-                    data = Decode(() => datumReader.Read(default(GenericRecord), decoder),
-                        readRules, ref keptUnchecked);
+                    data = Decode(() => datumReader.Read(default(GenericRecord), decoder), readRules);
                 }
                 else
                 {
@@ -162,8 +159,7 @@ namespace Confluent.SchemaRegistry.Serdes
 
                     using (var stream = new ReadOnlyMemoryStream(payload))
                     {
-                        data = Decode(() => datumReader.Read(default(GenericRecord), new BinaryDecoder(stream)),
-                            readRules, ref keptUnchecked);
+                        data = Decode(() => datumReader.Read(default(GenericRecord), new BinaryDecoder(stream)), readRules);
                     }
                 }
 
@@ -175,9 +171,10 @@ namespace Confluent.SchemaRegistry.Serdes
                         null, readerSchemaJson, data, fieldTransformer)
                     .ConfigureAwait(continueOnCapturedContext: false);
 
-                if (keptUnchecked)
+                if (readRules)
                 {
-                    // A variant no rule decrypted fails here, as it would have in the decode.
+                    // A variant left unchecked by the decode or by a read rule (one still holding another
+                    // rule's layer, or no rule decrypted) is validated here, and fails as in the decode
                     data = (GenericRecord)AvroUtils.CheckVariants(data);
                 }
 
@@ -196,18 +193,16 @@ namespace Confluent.SchemaRegistry.Serdes
         ///     Runs a synchronous decode, keeping an invalid variant unchecked when read rules are
         ///     to run. The scope is per thread, so it must not span an await.
         /// </summary>
-        private static GenericRecord Decode(Func<GenericRecord> read, bool readRules, ref bool keptUnchecked)
+        private static GenericRecord Decode(Func<GenericRecord> read, bool readRules)
         {
             if (!readRules)
             {
                 return read();
             }
 
-            using (var scope = new UncheckedVariantScope())
+            using (new UncheckedVariantScope())
             {
-                GenericRecord data = read();
-                keptUnchecked |= scope.Kept;
-                return data;
+                return read();
             }
         }
 

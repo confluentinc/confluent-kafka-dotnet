@@ -152,7 +152,6 @@ namespace Confluent.SchemaRegistry.Serdes
             }
             catch (VariantException)
             {
-                UncheckedVariantScope.Current.Kept = true;
                 return new VariantBytes(metadata, value);
             }
         }
@@ -238,9 +237,6 @@ namespace Confluent.SchemaRegistry.Serdes
         private readonly UncheckedVariantScope previous;
 
         internal static UncheckedVariantScope Current => current;
-
-        /// <summary>Whether any variant was kept unchecked.</summary>
-        internal bool Kept { get; set; }
 
         internal UncheckedVariantScope()
         {

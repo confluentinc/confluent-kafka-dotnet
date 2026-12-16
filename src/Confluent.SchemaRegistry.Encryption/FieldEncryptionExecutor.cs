@@ -122,7 +122,7 @@ namespace Confluent.SchemaRegistry.Encryption
 
         // The Avro walk hands a variant over as one value, metadata and value encrypted separately
         // as bytes. Written, the ciphertext travels as unchecked VariantBytes; read, the decrypted
-        // bytes become a Variant, validated as any decoded variant is.
+        // bytes become a Variant, or stay VariantBytes if another rule's layer is still on them.
         private async Task<object> TransformAvroVariant(RuleContext ctx, object fieldValue)
         {
             byte[] metadata;
@@ -145,9 +145,21 @@ namespace Confluent.SchemaRegistry.Encryption
                 .ConfigureAwait(false);
             value = (byte[])await transform.Transform(ctx, RuleContext.Type.Bytes, value)
                 .ConfigureAwait(false);
-            return ctx.RuleMode == RuleMode.Read
-                ? new Variant(value, metadata)
-                : (object)new VariantBytes(metadata, value);
+            if (ctx.RuleMode != RuleMode.Read)
+            {
+                return new VariantBytes(metadata, value);
+            }
+
+            // Bytes that do not check are left for the deserializer, which validates whatever is
+            // still unchecked after all its read rules
+            try
+            {
+                return new Variant(value, metadata);
+            }
+            catch (VariantException)
+            {
+                return new VariantBytes(metadata, value);
+            }
         }
 
         public void Dispose()
