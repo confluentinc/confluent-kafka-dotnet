@@ -19,6 +19,15 @@
 
 * Fix a `NullReferenceException` when reading `IClient.Name` from a log handler while a
   consumer, producer or admin client is still being constructed  
+* Fix `SchemaRegistryException` having an empty message (`"; error code: -1"`) when an
+  error response is not a Schema Registry error, for example an HTML page from a proxy
+  or another service at the configured URL. The message now includes the HTTP status and
+  the start of the response body, and the parse error is kept as the inner exception.
+  `Status` is unchanged, and `ErrorCode` is -1 unless the response carried an error code
+  (it was previously 0 for a JSON body without one). A successful (2xx) response whose body
+  is not JSON, such as the HTML page a web app returns when the configured URL is not
+  Schema Registry, now throws a `SchemaRegistryException` with the same details instead of
+  a bare `JsonReaderException` (#2156).
 
 ## Enhancements
 
