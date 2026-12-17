@@ -21,6 +21,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Net;
 using System.Net.Http;
+using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 using X509Certificate2 = System.Security.Cryptography.X509Certificates.X509Certificate2;
 
@@ -356,20 +357,25 @@ namespace Confluent.SchemaRegistry
 
                     string message = "";
                     int errorCode = -1;
+                    string body = null;
+                    Exception parseException = null;
 
                     if (!IsRetriable((int)response.StatusCode))
                     {
                         try
                         {
                             JObject errorObject = null;
-                            errorObject = JObject.Parse(
-                                await response.Content.ReadAsStringAsync()
-                                    .ConfigureAwait(continueOnCapturedContext: false));
+                            //save the text first before parsing
+                            body = await response.Content.ReadAsStringAsync()
+                                .ConfigureAwait(continueOnCapturedContext: false);
+                            //parse text
+                            errorObject = JObject.Parse(body);
                             message = errorObject.Value<string>("message");
                             errorCode = errorObject.Value<int>("error_code");
                         }
-                        catch (Exception e)
+                        catch (Exception e) when (!(e is OperationCanceledException))
                         {
+                            parseException = e;
                             // consider an unauthorized response from any server to be conclusive.
                             if (response.StatusCode == HttpStatusCode.Unauthorized)
                             {
@@ -380,6 +386,18 @@ namespace Confluent.SchemaRegistry
                         var statusCode = response.StatusCode;
                         response.Dispose();
                         response = null;
+                        if (string.IsNullOrWhiteSpace(message))
+                        {
+                            // Not a Schema Registry error, e.g. an HTML page from a proxy:
+                            // the body is the only clue to what answered. Keep any error_code
+                            // it did carry (a missing one reads as 0).
+                            throw new SchemaRegistryException(
+                                $"Received an error response (HTTP {(int)statusCode}) that could not be read as a " +
+                                "Schema Registry error. This usually means the request was answered by a proxy, " +
+                                "gateway or other service rather than Schema Registry; check the configured Schema " +
+                                $"Registry URL. Response body: {FormatResponseBody(body)}",
+                                statusCode, errorCode == 0 ? -1 : errorCode, parseException);
+                        }
                         throw new SchemaRegistryException(message, statusCode, errorCode);
                     }
 
@@ -393,12 +411,12 @@ namespace Confluent.SchemaRegistry
                     bool parsedErrorBody;
                     try
                     {
-                        var errorObject = JObject.Parse(
-                            await response.Content.ReadAsStringAsync()
-                                .ConfigureAwait(continueOnCapturedContext: false));
+                        body = await response.Content.ReadAsStringAsync()
+                            .ConfigureAwait(continueOnCapturedContext: false);
+                        var errorObject = JObject.Parse(body);
                         message = errorObject.Value<string>("message");
                         errorCode = errorObject.Value<int>("error_code");
-                        parsedErrorBody = true;
+                        parsedErrorBody = !string.IsNullOrWhiteSpace(message);
                     }
                     catch (Exception e) when (!(e is OperationCanceledException))
                     {
@@ -410,10 +428,10 @@ namespace Confluent.SchemaRegistry
 
                     aggregatedErrorMessage += parsedErrorBody
                         ? $"[{clients[clientIndex].BaseAddress}] {response.StatusCode} {errorCode} {message}"
-                        : $"[{clients[clientIndex].BaseAddress}] {response.StatusCode}";
+                        : $"[{clients[clientIndex].BaseAddress}] {response.StatusCode}: response body {FormatResponseBody(body)}";
 
                     lastResponseStatus = response.StatusCode;
-                    lastResponseErrorCode = errorCode;
+                    lastResponseErrorCode = parsedErrorBody || errorCode != 0 ? errorCode : -1;
 
                     // Retriable status: dispose this response before failing over to
                     // the next URL so its connection isn't leaked across attempts.
@@ -555,6 +573,26 @@ namespace Confluent.SchemaRegistry
         {
             return statusCode == 408 || statusCode == 429 ||
                    statusCode == 500 || statusCode == 502 || statusCode == 503 || statusCode == 504;
+        }
+
+        private const int MaxResponseBodyCharsInMessage = 500;
+
+        /// <summary>
+        ///     Formats the body of an error response that is not a Schema Registry error
+        ///     for an exception message: on one line (so it cannot forge log lines) and
+        ///     truncated.
+        /// </summary>
+        private static string FormatResponseBody(string body)
+        {
+            if (body == null) return "(could not be read)";
+            var text = Regex.Replace(body, @"[\s\p{Cc}]+", " ").Trim();
+            if (text.Length == 0) return "(empty)";
+            if (text.Length <= MaxResponseBodyCharsInMessage) return $"'{text}'";
+            // Don't cut a surrogate pair (e.g. an emoji) in half.
+            var length = char.IsHighSurrogate(text[MaxResponseBodyCharsInMessage - 1])
+                ? MaxResponseBodyCharsInMessage - 1
+                : MaxResponseBodyCharsInMessage;
+            return $"'{text.Substring(0, length)}' ... [truncated {text.Length - length} characters]";
         }
 
         /// <remarks>
