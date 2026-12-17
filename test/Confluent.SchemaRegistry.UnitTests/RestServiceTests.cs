@@ -149,6 +149,97 @@ namespace Confluent.SchemaRegistry.UnitTests
             }
         }
 
+        // #2156: an error response that is not a Schema Registry error (e.g. an HTML page from
+        // a proxy) must surface its body and parse error, not an empty message.
+        [Theory]
+        [InlineData(403, "<html><h1>DNS Error</h1>Contact IT.</html>", "'<html><h1>DNS Error</h1>Contact IT.</html>'", -1, true)]
+        [InlineData(403, "<html/>", "Received an error response (HTTP 403) that could not be read as a Schema Registry error", -1, true)]
+        [InlineData(403, "Method Not Allowed", "'Method Not Allowed'", -1, true)]
+        [InlineData(403, "[1,2]", "'[1,2]'", -1, true)]
+        [InlineData(405, "", "Response body: (empty)", -1, true)]
+        [InlineData(403, "{\"error\":\"Forbidden\"}", "'{\"error\":\"Forbidden\"}'", -1, false)] // JSON without a message
+        [InlineData(403, "{\"message\":\"\"}", "'{\"message\":\"\"}'", -1, false)]
+        [InlineData(403, "{\"error_code\":40301}", "'{\"error_code\":40301}'", 40301, false)]   // a code it carries is kept
+        [InlineData(401, "{\"error\":\"invalid_token\"}", "'{\"error\":\"invalid_token\"}'", -1, false)]
+        [InlineData(499, "<html/>", "(HTTP 499)", -1, true)]                                      // status without a name
+        [InlineData(403, "<p>\r\n a\tb </p>\n", "'<p> a b </p>'", -1, true)]                      // one line: can't forge log lines
+        [InlineData(500, "<html>gateway</html>", "InternalServerError: response body '<html>gateway</html>'", -1, false)] // retriable
+        [InlineData(503, "{\"error_code\":40301}", "ServiceUnavailable: response body '{\"error_code\":40301}'", 40301, false)]
+        [InlineData(503, "{\"error\":\"x\"}", "ServiceUnavailable: response body '{\"error\":\"x\"}'", -1, false)]
+        public async Task NonSchemaRegistryErrorResponse_IncludesBody(
+            int status, string body, string expectedInMessage, int expectedErrorCode, bool innerIsParseError)
+        {
+            var ex = await ThrowsFromStub<SchemaRegistryException>((HttpStatusCode)status, body);
+
+            Assert.Equal((HttpStatusCode)status, ex.Status);
+            Assert.Equal(expectedErrorCode, ex.ErrorCode);
+            Assert.Contains(expectedInMessage, ex.Message);
+            Assert.Equal(innerIsParseError, ex.InnerException is Newtonsoft.Json.JsonReaderException);
+        }
+
+        // A Schema Registry error is reported exactly as before.
+        [Theory]
+        [InlineData(404, "{\"error_code\":40401,\"message\":\"Subject not found\"}", "Subject not found; error code: 40401", 40401)]
+        [InlineData(401, "{\"message\":\"Unauthorized\"}", "Unauthorized; error code: 0", 0)] // SR 5.3.5 - 5.3.8 omit error_code
+        [InlineData(400, "{\"message\":\"Invalid\",\"error_code\":\"abc\"}", "Invalid; error code: -1", -1)]
+        [InlineData(503, "{\"error_code\":50301,\"message\":\"Unavailable\"}", "ServiceUnavailable 50301 Unavailable; error code: 50301", 50301)]
+        public async Task SchemaRegistryErrorResponse_IsUnchanged(
+            int status, string body, string expectedMessageEnd, int expectedErrorCode)
+        {
+            var ex = await ThrowsFromStub<SchemaRegistryException>((HttpStatusCode)status, body);
+
+            Assert.Equal(expectedErrorCode, ex.ErrorCode);
+            Assert.EndsWith(expectedMessageEnd, ex.Message);
+            Assert.Null(ex.InnerException);
+        }
+
+        // An unparseable 401 is still reported as plain "Unauthorized".
+        [Theory]
+        [InlineData("<html>Login required</html>")]
+        [InlineData("")] // Schema Registry 5.3.4 and earlier
+        public async Task Unauthorized_WithUnparseableBody_IsUnchanged(string body)
+        {
+            var ex = await ThrowsFromStub<HttpRequestException>(HttpStatusCode.Unauthorized, body);
+
+            Assert.Contains("Unauthorized", ex.Message);
+        }
+
+        [Fact]
+        public async Task LongBody_IsTruncated_WithoutSplittingSurrogatePair()
+        {
+            // The 500-character cut falls inside the emoji, so it moves back one character.
+            var body = new string('a', 499) + "\U0001F600" + new string('b', 9500);
+
+            var ex = await ThrowsFromStub<SchemaRegistryException>(HttpStatusCode.Forbidden, body);
+
+            Assert.Contains($"'{new string('a', 499)}' ... [truncated 9502 characters]", ex.Message);
+            new UTF8Encoding(false, throwOnInvalidBytes: true).GetBytes(ex.Message); // throws on half a surrogate pair
+        }
+
+        [Fact]
+        public async Task UnreadableBody_SaysSo_AndKeepsCause()
+        {
+            // An unknown charset makes reading the body as a string throw.
+            using var handler = new DelegateHandler(_ =>
+            {
+                var content = new ByteArrayContent(Encoding.UTF8.GetBytes("<html/>"));
+                content.Headers.TryAddWithoutValidation("Content-Type", "text/html; charset=no-such-charset");
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.Forbidden) { Content = content });
+            });
+            using var restService = CreateRestService("http://localhost:8081");
+            var clientsField = typeof(RestService).GetField("clients", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+            ((List<HttpClient>)clientsField.GetValue(restService)).ForEach(c => c.Dispose());
+            clientsField.SetValue(restService, new List<HttpClient>
+            {
+                new HttpClient(handler, disposeHandler: false) { BaseAddress = new Uri("http://localhost:8081/") }
+            });
+
+            var ex = await Assert.ThrowsAsync<SchemaRegistryException>(() => restService.GetSubjectsAsync());
+
+            Assert.Contains("Response body: (could not be read)", ex.Message);
+            Assert.IsType<InvalidOperationException>(ex.InnerException);
+        }
+
         [Fact]
         public async Task Timeout_IsTreatedAsNetworkError_AndDoesNotPropagateRaw()
         {
@@ -276,6 +367,17 @@ namespace Confluent.SchemaRegistry.UnitTests
             // Two attempts should perform exactly one backoff delay between attempt 1 and attempt 2,
             // and skip any backoff after the final failed attempt.
             Assert.Single(retryDelays);
+        }
+
+        private static RestService CreateRestService(string url)
+            => new RestService(url, 5000, null, new List<X509Certificate2>(), true,
+                maxRetries: 1, retriesWaitMs: 1, retriesMaxWaitMs: 2);
+
+        private static async Task<T> ThrowsFromStub<T>(HttpStatusCode status, string body) where T : Exception
+        {
+            using var server = new StubHttpServer(status, body);
+            using var restService = CreateRestService(server.Url);
+            return await Assert.ThrowsAsync<T>(() => restService.GetSubjectsAsync());
         }
 
         private sealed class DelegateHandler : HttpMessageHandler

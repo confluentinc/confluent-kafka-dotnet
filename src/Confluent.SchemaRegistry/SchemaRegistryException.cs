@@ -30,6 +30,10 @@ namespace Confluent.SchemaRegistry
         ///     An error code specific to Schema Registry of the form XXX or XXXYY.
         ///     where XXX is standard http error status (400-500) and YY specific to schema registry
         ///     Example: 40403 = Schema not found
+        ///
+        ///     -1 if the response could not be read as a Schema Registry error (for
+        ///     example an HTML page returned by a proxy) and carried no error code.
+        ///     For such a response the message includes the start of the response body.
         /// </summary>
         public int ErrorCode { get; }
 
