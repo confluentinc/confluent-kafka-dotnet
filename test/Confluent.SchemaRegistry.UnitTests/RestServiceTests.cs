@@ -153,7 +153,7 @@ namespace Confluent.SchemaRegistry.UnitTests
         // a proxy) must surface its body and parse error, not an empty message.
         [Theory]
         [InlineData(403, "<html><h1>DNS Error</h1>Contact IT.</html>", "'<html><h1>DNS Error</h1>Contact IT.</html>'", -1, true)]
-        [InlineData(403, "<html/>", "Received an error response (HTTP 403) that could not be read as a Schema Registry error", -1, true)]
+        [InlineData(403, "<html/>", "Received an HTTP 403 response that did not come from Schema Registry", -1, true)]
         [InlineData(403, "Method Not Allowed", "'Method Not Allowed'", -1, true)]
         [InlineData(403, "[1,2]", "'[1,2]'", -1, true)]
         [InlineData(405, "", "Response body: (empty)", -1, true)]
@@ -161,7 +161,7 @@ namespace Confluent.SchemaRegistry.UnitTests
         [InlineData(403, "{\"message\":\"\"}", "'{\"message\":\"\"}'", -1, false)]
         [InlineData(403, "{\"error_code\":40301}", "'{\"error_code\":40301}'", 40301, false)]   // a code it carries is kept
         [InlineData(401, "{\"error\":\"invalid_token\"}", "'{\"error\":\"invalid_token\"}'", -1, false)]
-        [InlineData(499, "<html/>", "(HTTP 499)", -1, true)]                                      // status without a name
+        [InlineData(499, "<html/>", "HTTP 499 response", -1, true)]                               // status without a name
         [InlineData(403, "<p>\r\n a\tb </p>\n", "'<p> a b </p>'", -1, true)]                      // one line: can't forge log lines
         [InlineData(500, "<html>gateway</html>", "InternalServerError: response body '<html>gateway</html>'", -1, false)] // retriable
         [InlineData(503, "{\"error_code\":40301}", "ServiceUnavailable: response body '{\"error_code\":40301}'", 40301, false)]
@@ -204,27 +204,67 @@ namespace Confluent.SchemaRegistry.UnitTests
             Assert.Contains("Unauthorized", ex.Message);
         }
 
+        // A 200 whose body is not JSON (e.g. the HTML page a web app serves for any path when
+        // the configured URL is not Schema Registry) is reported with its body, not as a bare
+        // JsonReaderException. Covers both object (RequestAsync) and array (RequestListOfAsync) endpoints.
+        [Theory]
+        [InlineData(false, "<!DOCTYPE html><html><body>Console</body></html>", "'<!DOCTYPE html><html><body>Console</body></html>'")]
+        [InlineData(true, "<!DOCTYPE html><html><body>Console</body></html>", "'<!DOCTYPE html><html><body>Console</body></html>'")]
+        [InlineData(false, "", "Response body: (empty)")]
+        [InlineData(false, "{\"status\":\"ok\"}", "'{\"status\":\"ok\"}'")] // JSON, but not the array the endpoint returns
+        [InlineData(true, "[1,2]", "'[1,2]'")]                            // JSON, but not the object the endpoint returns
+        public async Task SuccessStatus_WithNonJsonBody_IncludesBody(bool objectEndpoint, string body, string expectedInMessage)
+        {
+            using var server = new StubHttpServer(HttpStatusCode.OK, body);
+            using var restService = CreateRestService(server.Url);
+
+            var ex = await Assert.ThrowsAsync<SchemaRegistryException>(() => objectEndpoint
+                ? restService.GetSchemaAsync(1, null)
+                : (Task)restService.GetSubjectsAsync());
+
+            Assert.Equal(HttpStatusCode.OK, ex.Status);
+            Assert.Equal(-1, ex.ErrorCode);
+            Assert.Contains("Received an HTTP 200 response that did not come from Schema Registry", ex.Message);
+            Assert.Contains(expectedInMessage, ex.Message);
+            Assert.IsType<Newtonsoft.Json.JsonReaderException>(ex.InnerException);
+        }
+
+        [Fact]
+        public async Task SuccessStatus_WithJsonBody_IsUnchanged()
+        {
+            using var server = new StubHttpServer(HttpStatusCode.OK, "[\"subject-a\",\"subject-b\"]");
+            using var restService = CreateRestService(server.Url);
+
+            Assert.Equal(new List<string> { "subject-a", "subject-b" }, await restService.GetSubjectsAsync());
+        }
+
         [Fact]
         public async Task LongBody_IsTruncated_WithoutSplittingSurrogatePair()
         {
             // The 500-character cut falls inside the emoji, so it moves back one character.
             var body = new string('a', 499) + "\U0001F600" + new string('b', 9500);
 
-            var ex = await ThrowsFromStub<SchemaRegistryException>(HttpStatusCode.Forbidden, body);
+            // Both an error response and a successful one (200) are formatted the same way.
+            foreach (var status in new[] { HttpStatusCode.Forbidden, HttpStatusCode.OK })
+            {
+                var ex = await ThrowsFromStub<SchemaRegistryException>(status, body);
 
-            Assert.Contains($"'{new string('a', 499)}' ... [truncated 9502 characters]", ex.Message);
-            new UTF8Encoding(false, throwOnInvalidBytes: true).GetBytes(ex.Message); // throws on half a surrogate pair
+                Assert.Contains($"'{new string('a', 499)}' ... [truncated 9502 characters]", ex.Message);
+                new UTF8Encoding(false, throwOnInvalidBytes: true).GetBytes(ex.Message); // throws on half a surrogate pair
+            }
         }
 
-        [Fact]
-        public async Task UnreadableBody_SaysSo_AndKeepsCause()
+        [Theory]
+        [InlineData(HttpStatusCode.Forbidden)]
+        [InlineData(HttpStatusCode.OK)]
+        public async Task UnreadableBody_SaysSo_AndKeepsCause(HttpStatusCode status)
         {
             // An unknown charset makes reading the body as a string throw.
             using var handler = new DelegateHandler(_ =>
             {
                 var content = new ByteArrayContent(Encoding.UTF8.GetBytes("<html/>"));
                 content.Headers.TryAddWithoutValidation("Content-Type", "text/html; charset=no-such-charset");
-                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.Forbidden) { Content = content });
+                return Task.FromResult(new HttpResponseMessage(status) { Content = content });
             });
             using var restService = CreateRestService("http://localhost:8081");
             var clientsField = typeof(RestService).GetField("clients", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);

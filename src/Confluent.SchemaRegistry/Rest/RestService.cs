@@ -392,10 +392,7 @@ namespace Confluent.SchemaRegistry
                             // the body is the only clue to what answered. Keep any error_code
                             // it did carry (a missing one reads as 0).
                             throw new SchemaRegistryException(
-                                $"Received an error response (HTTP {(int)statusCode}) that could not be read as a " +
-                                "Schema Registry error. This usually means the request was answered by a proxy, " +
-                                "gateway or other service rather than Schema Registry; check the configured Schema " +
-                                $"Registry URL. Response body: {FormatResponseBody(body)}",
+                                DescribeNonSchemaRegistryResponse(statusCode, body),
                                 statusCode, errorCode == 0 ? -1 : errorCode, parseException);
                         }
                         throw new SchemaRegistryException(message, statusCode, errorCode);
@@ -578,7 +575,45 @@ namespace Confluent.SchemaRegistry
         private const int MaxResponseBodyCharsInMessage = 500;
 
         /// <summary>
-        ///     Formats the body of an error response that is not a Schema Registry error
+        ///     The message for a response whose body is not a Schema Registry response, e.g. an
+        ///     HTML page from a proxy or from a web app at the configured URL.
+        /// </summary>
+        private static string DescribeNonSchemaRegistryResponse(HttpStatusCode status, string body)
+            => $"Received an HTTP {(int)status} response that did not come from Schema Registry: its body is " +
+               "not a Schema Registry response. Check the configured Schema Registry URL and any proxy or " +
+               $"gateway in between. Response body: {FormatResponseBody(body)}";
+
+        /// <summary>
+        ///     Parses the body of a successful response. A body that is not JSON (e.g. an HTML
+        ///     page served with 200 by a web app at the configured URL) is reported like an error
+        ///     response that did not come from Schema Registry, rather than as a bare parse error.
+        /// </summary>
+        private static async Task<JToken> ParseSuccessResponseAsync(HttpResponseMessage response, Func<string, JToken> parse)
+        {
+            string body;
+            try
+            {
+                body = await response.Content.ReadAsStringAsync().ConfigureAwait(continueOnCapturedContext: false);
+            }
+            catch (Exception e) when (!(e is OperationCanceledException))
+            {
+                // e.g. an unknown charset; as for an error response, a cancellation propagates.
+                throw new SchemaRegistryException(
+                    DescribeNonSchemaRegistryResponse(response.StatusCode, null), response.StatusCode, -1, e);
+            }
+            try
+            {
+                return parse(body);
+            }
+            catch (JsonReaderException e)
+            {
+                throw new SchemaRegistryException(
+                    DescribeNonSchemaRegistryResponse(response.StatusCode, body), response.StatusCode, -1, e);
+            }
+        }
+
+        /// <summary>
+        ///     Formats the body of a response that is not a Schema Registry response
         ///     for an exception message: on one line (so it cannot forge log lines) and
         ///     truncated.
         /// </summary>
@@ -603,9 +638,9 @@ namespace Confluent.SchemaRegistry
             using (var response = await ExecuteOnOneInstanceAsync(() => CreateRequest(endPoint, method, jsonBody))
                        .ConfigureAwait(continueOnCapturedContext: false))
             {
-                string responseJson =
-                    await response.Content.ReadAsStringAsync().ConfigureAwait(continueOnCapturedContext: false);
-                T t = JObject.Parse(responseJson).ToObject<T>(JsonSerializer.Create());
+                var json = await ParseSuccessResponseAsync(response, JObject.Parse)
+                    .ConfigureAwait(continueOnCapturedContext: false);
+                T t = json.ToObject<T>(JsonSerializer.Create());
                 return t;
             }
         }
@@ -618,8 +653,8 @@ namespace Confluent.SchemaRegistry
             using (var response = await ExecuteOnOneInstanceAsync(() => CreateRequest(endPoint, method, jsonBody))
                        .ConfigureAwait(continueOnCapturedContext: false))
             {
-                return JArray.Parse(
-                        await response.Content.ReadAsStringAsync().ConfigureAwait(continueOnCapturedContext: false))
+                return (await ParseSuccessResponseAsync(response, JArray.Parse)
+                         .ConfigureAwait(continueOnCapturedContext: false))
                     .ToObject<List<T>>(JsonSerializer.Create());
             }
         }
