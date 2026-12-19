@@ -36,7 +36,7 @@ namespace Confluent.SchemaRegistry.Serdes
         ///     is maintained so that they only need to be constructed once.
         /// </remarks>
         private readonly Dictionary<(Avro.Schema, Avro.Schema), DatumReader<GenericRecord>> datumReaderBySchema 
-            = new Dictionary<(Avro.Schema, Avro.Schema), DatumReader<GenericRecord>>();
+            = new Dictionary<(Avro.Schema, Avro.Schema), DatumReader<GenericRecord>>(SchemaPairReferenceComparer.Instance);
        
         public GenericDeserializerImpl(
             ISchemaRegistryClient schemaRegistryClient, 

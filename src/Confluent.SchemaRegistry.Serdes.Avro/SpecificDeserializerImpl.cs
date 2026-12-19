@@ -37,7 +37,7 @@ namespace Confluent.SchemaRegistry.Serdes
         ///     is maintained so that they only need to be constructed once.
         /// </remarks>
         private readonly Dictionary<(Avro.Schema, Avro.Schema), DatumReader<T>> datumReaderBySchema 
-            = new Dictionary<(Avro.Schema, Avro.Schema), DatumReader<T>>();
+            = new Dictionary<(Avro.Schema, Avro.Schema), DatumReader<T>>(SchemaPairReferenceComparer.Instance);
 
         /// <summary>
         ///     The Avro schema used to read values of type <typeparamref name="T"/>
