@@ -17,6 +17,9 @@
 
 ## Fixes
 
+* Fix numeric properties of `ClientConfig`, `ProducerConfig`, `ConsumerConfig` and
+  `AdminClientConfig` being written and read using the current culture, so that for
+  example `LingerMs = 5.5` became `5,5` under `de-DE` and was rejected by librdkafka
 * Fix a `NullReferenceException` when reading `IClient.Name` from a log handler while a
   consumer, producer or admin client is still being constructed  
 

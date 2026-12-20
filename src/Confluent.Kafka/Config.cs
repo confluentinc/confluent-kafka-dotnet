@@ -17,6 +17,7 @@
 using System;
 using System.Collections;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
 
 
@@ -129,7 +130,7 @@ namespace Confluent.Kafka
         {
             var result = Get(key);
             if (result == null) { return null; }
-            return int.Parse(result);
+            return int.Parse(result, CultureInfo.InvariantCulture);
         }
 
         /// <summary>
@@ -161,7 +162,7 @@ namespace Confluent.Kafka
         {
             var result = Get(key);
             if (result == null) { return null; }
-            return double.Parse(result);
+            return double.Parse(result, CultureInfo.InvariantCulture);
         }
 
         /// <summary>
@@ -209,6 +210,11 @@ namespace Confluent.Kafka
                 {
                     this.properties[name] = stringVal;
                 }
+            }
+            else if (val is IFormattable formattable)
+            {
+                // librdkafka and the getters above expect culture independent numbers.
+                this.properties[name] = formattable.ToString(null, CultureInfo.InvariantCulture);
             }
             else
             {
@@ -259,7 +265,7 @@ namespace Confluent.Kafka
 
             if (cancellationDelayMaxString != null)
             {
-                if (!int.TryParse(cancellationDelayMaxString, out cancellationDelayMaxMs))
+                if (!int.TryParse(cancellationDelayMaxString, NumberStyles.Integer, CultureInfo.InvariantCulture, out cancellationDelayMaxMs))
                 {
                     throw new ArgumentException(
                         $"{ConfigPropertyNames.CancellationDelayMaxMs} must be a valid integer value.");

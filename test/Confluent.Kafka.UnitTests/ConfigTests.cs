@@ -13,6 +13,7 @@
 // limitations under the License.
 
 using System.Collections.Generic;
+using System.Globalization;
 using Xunit;
 
 namespace Confluent.Kafka.UnitTests
@@ -53,6 +54,42 @@ namespace Confluent.Kafka.UnitTests
             var snap = Config.Snapshot(entries);
             Assert.Single(snap);
             Assert.Equal("v2", snap["k"]);
+        }
+
+        // ---- Culture ----
+
+        [Fact]
+        public void NumericProperties_IgnoreCurrentCulture()
+        {
+            var culture = (CultureInfo)CultureInfo.InvariantCulture.Clone();
+            culture.NumberFormat.NumberDecimalSeparator = ",";
+            culture.NumberFormat.NegativeSign = "~";
+
+            var previous = CultureInfo.CurrentCulture;
+            CultureInfo.CurrentCulture = culture;
+            try
+            {
+                var config = new ProducerConfig
+                {
+                    Acks = Acks.All,
+                    LingerMs = 5.5,
+                    MessageTimeoutMs = -1
+                };
+
+                Assert.Equal("-1", config.Get("acks"));
+                Assert.Equal("5.5", config.Get("linger.ms"));
+                Assert.Equal("-1", config.Get("message.timeout.ms"));
+                Assert.Equal(5.5, config.LingerMs);
+                Assert.Equal(-1, config.MessageTimeoutMs);
+
+                config.Acks = (Acks)(-2);
+                Assert.Equal("-2", config.Get("acks"));
+                Assert.Equal((Acks)(-2), config.Acks);
+            }
+            finally
+            {
+                CultureInfo.CurrentCulture = previous;
+            }
         }
     }
 }
