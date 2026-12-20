@@ -195,7 +195,7 @@ namespace ConfigGen
                 if (r == ""0"") { return Confluent.Kafka.Acks.None; }
                 if (r == ""1"") { return Confluent.Kafka.Acks.Leader; }
                 if (r == ""-1"" || r == ""all"") { return Confluent.Kafka.Acks.All; }
-                return (Acks)(int.Parse(r));
+                return (Acks)(int.Parse(r, System.Globalization.CultureInfo.InvariantCulture));
             }
             set
             {
@@ -203,7 +203,7 @@ namespace ConfigGen
                 else if (value == Confluent.Kafka.Acks.None) { this.properties[""acks""] = ""0""; }
                 else if (value == Confluent.Kafka.Acks.Leader) { this.properties[""acks""] = ""1""; }
                 else if (value == Confluent.Kafka.Acks.All) { this.properties[""acks""] = ""-1""; }
-                else { this.properties[""acks""] = ((int)value.Value).ToString(); }
+                else { this.properties[""acks""] = ((int)value.Value).ToString(System.Globalization.CultureInfo.InvariantCulture); }
             }
         }
 
