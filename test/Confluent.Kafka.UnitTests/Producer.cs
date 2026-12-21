@@ -14,17 +14,71 @@
 //
 // Refer to LICENSE for more information.
 
+using Moq;
 using Xunit;
 using System;
 using System.Text;
 using System.Collections.Generic;
 using System.Threading;
+using System.Threading.Tasks;
 
 
 namespace Confluent.Kafka.UnitTests
 {
     public class ProducerTests
     {
+        [Theory]
+        [InlineData(null)]
+        [InlineData("")]
+        [InlineData(" \t")]
+        public void Produce_InvalidTopicDoesNotCallSerializers(string topic)
+        {
+            var serializer = new Mock<ISerializer<string>>(MockBehavior.Strict);
+            using var producer = new ProducerBuilder<string, string>(new ProducerConfig())
+                .SetKeySerializer(serializer.Object)
+                .SetValueSerializer(serializer.Object)
+                .Build();
+            var message = new Message<string, string> { Key = "key", Value = "value" };
+            var partition = new TopicPartition(topic, Partition.Any);
+
+            Assert.Throws<ArgumentException>(() => producer.Produce(topic, message));
+            Assert.Throws<ArgumentException>(() => producer.Produce(partition, message));
+            serializer.VerifyNoOtherCalls();
+        }
+
+        [Theory]
+        [InlineData(null)]
+        [InlineData("")]
+        [InlineData(" \t")]
+        public async Task ProduceAsync_InvalidTopicDoesNotCallSerializers(string topic)
+        {
+            var serializer = new Mock<IAsyncSerializer<string>>(MockBehavior.Strict);
+            using var producer = new ProducerBuilder<string, string>(new ProducerConfig())
+                .SetKeySerializer(serializer.Object)
+                .SetValueSerializer(serializer.Object)
+                .Build();
+            var message = new Message<string, string> { Key = "key", Value = "value" };
+            var partition = new TopicPartition(topic, Partition.Any);
+            var token = TestContext.Current.CancellationToken;
+
+            await Assert.ThrowsAsync<ArgumentException>(() => producer.ProduceAsync(topic, message, token));
+            await Assert.ThrowsAsync<ArgumentException>(() => producer.ProduceAsync(partition, message, token));
+            serializer.VerifyNoOtherCalls();
+        }
+
+        [Fact]
+        public async Task Produce_NullTopicPartitionIsRejected()
+        {
+            using var producer = new ProducerBuilder<string, string>(new ProducerConfig()).Build();
+            var message = new Message<string, string> { Key = "key", Value = "value" };
+            var token = TestContext.Current.CancellationToken;
+
+            Assert.Throws<ArgumentNullException>("topicPartition",
+                () => producer.Produce((TopicPartition)null, message));
+            await Assert.ThrowsAsync<ArgumentNullException>("topicPartition",
+                () => producer.ProduceAsync((TopicPartition)null, message, token));
+        }
+
         [Fact]
         public void Constuctor()
         {

@@ -37,6 +37,8 @@ namespace Confluent.Kafka
         /// </summary>
         /// <param name="topic">
         ///     The topic to produce the message to.
+        ///     Null, empty, and whitespace-only topic names
+        ///     are rejected before serialization.
         /// </param>
         /// <param name="message">
         ///     The message to produce.
@@ -73,6 +75,8 @@ namespace Confluent.Kafka
         /// <param name="topicPartition">
         ///     The topic partition to produce the
         ///     message to.
+        ///     Null, empty, and whitespace-only topic names
+        ///     are rejected before serialization.
         /// </param>
         /// <param name="message">
         ///     The message to produce.
@@ -110,6 +114,8 @@ namespace Confluent.Kafka
         /// </summary>
         /// <param name="topic">
         ///     The topic to produce the message to.
+        ///     Null, empty, and whitespace-only topic names
+        ///     are rejected before serialization.
         /// </param>
         /// <param name="message">
         ///     The message to produce.
@@ -150,6 +156,8 @@ namespace Confluent.Kafka
         /// <param name="topicPartition">
         ///     The topic partition to produce
         ///     the message to.
+        ///     Null, empty, and whitespace-only topic names
+        ///     are rejected before serialization.
         /// </param>
         /// <param name="message">
         ///     The message to produce.

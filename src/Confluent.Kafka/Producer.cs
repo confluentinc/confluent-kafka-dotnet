@@ -907,12 +907,27 @@ namespace Confluent.Kafka
         }
 
 
+        // Serializers can have side effects, such as registering a schema under a topic-based subject.
+        private static void ValidateTopic(TopicPartition topicPartition)
+        {
+            if (topicPartition is null)
+            {
+                throw new ArgumentNullException(nameof(topicPartition));
+            }
+            if (string.IsNullOrWhiteSpace(topicPartition.Topic))
+            {
+                throw new ArgumentException("Topic must not be null, empty, or whitespace.");
+            }
+        }
+
+
         /// <inheritdoc/>
         public async Task<DeliveryResult<TKey, TValue>> ProduceAsync(
             TopicPartition topicPartition,
             Message<TKey, TValue> message,
             CancellationToken cancellationToken)
         {
+            ValidateTopic(topicPartition);
             Headers headers = message.Headers ?? new Headers();
 
             byte[] keyBytes;
@@ -1036,6 +1051,7 @@ namespace Confluent.Kafka
                 throw new InvalidOperationException("A delivery handler was specified, but delivery reports are disabled.");
             }
 
+            ValidateTopic(topicPartition);
             Headers headers = message.Headers ?? new Headers();
 
             byte[] keyBytes;
