@@ -288,7 +288,8 @@ namespace Confluent.SchemaRegistry
         }
 
         /// <summary>
-        ///     Specifies the time to wait for any retry.
+        ///     Specifies the time to wait for any retry, including a longer wait requested by
+        ///     the server's Retry-After header.
         ///
         ///     default: 20000
         /// </summary>

@@ -326,6 +326,9 @@ namespace Confluent.SchemaRegistry
             // thrown always describes the last attempt.
             HttpStatusCode? lastResponseStatus = null;
             int lastResponseErrorCode = -1;
+            // The wait the most recent response's Retry-After header requested, if any. Read
+            // only alongside lastResponseStatus, or for the response that is being thrown.
+            TimeSpan? lastResponseRetryAfter = null;
 
             int startClientIndex;
             lock (lastClientUsedLock)
@@ -342,7 +345,11 @@ namespace Confluent.SchemaRegistry
 
                 try
                 {
+                    // Cleared first, so an exception thrown before this URL answers (e.g. by an
+                    // authentication provider) doesn't get an earlier URL's Retry-After.
+                    lastResponseRetryAfter = null;
                     response = await SendRequest(clients[clientIndex], createRequest).ConfigureAwait(false);
+                    lastResponseRetryAfter = RetryAfterHeader.From(response);
 
                     if (IsSuccess((int)response.StatusCode))
                     {
@@ -423,8 +430,9 @@ namespace Confluent.SchemaRegistry
                 catch (HttpRequestException e)
                 {
                     // don't retry error responses originating from Schema Registry.
-                    if (e is SchemaRegistryException)
+                    if (e is SchemaRegistryException schemaRegistryException)
                     {
+                        schemaRegistryException.RetryAfter = lastResponseRetryAfter;
                         throw;
                     }
 
@@ -484,7 +492,10 @@ namespace Confluent.SchemaRegistry
                 // error response, so that callers can inspect Status / ErrorCode
                 // instead of parsing the message.
                 throw new SchemaRegistryException(
-                    aggregatedErrorMessage, lastResponseStatus.Value, lastResponseErrorCode, innerException);
+                    aggregatedErrorMessage, lastResponseStatus.Value, lastResponseErrorCode, innerException)
+                {
+                    RetryAfter = lastResponseRetryAfter
+                };
             }
 
             throw new HttpRequestException(aggregatedErrorMessage, innerException);
@@ -526,9 +537,10 @@ namespace Confluent.SchemaRegistry
                     return response;
                 }
 
+                var retryAfter = RetryAfterHeader.From(response); // before the response is disposed
                 response.Dispose();
                 response = null;
-                await RetryDelayAsync(RetryUtility.CalculateRetryDelay(retriesWaitMs, retriesMaxWaitMs, i))
+                await RetryDelayAsync(RetryUtility.CalculateRetryDelay(retriesWaitMs, retriesMaxWaitMs, i, retryAfter))
                     .ConfigureAwait(false);
             }
             return response;
