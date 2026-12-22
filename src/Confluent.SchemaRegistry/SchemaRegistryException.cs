@@ -39,6 +39,14 @@ namespace Confluent.SchemaRegistry
         public HttpStatusCode Status { get; }
 
         /// <summary>
+        ///     The wait the response's Retry-After header requested, or null if it had none
+        ///     usable. Like <see cref="Status" />, it comes from the response, not its body.
+        ///     It is the wait as requested, which may exceed the RetriesMaxWaitMs that caps
+        ///     the client's own retries.
+        /// </summary>
+        public TimeSpan? RetryAfter { get; internal set; }
+
+        /// <summary>
         ///     Initialize a new instance of SchemaRegistryException.
         /// </summary>
         /// <param name="message">

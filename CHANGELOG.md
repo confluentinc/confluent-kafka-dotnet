@@ -27,6 +27,13 @@
   strategies are now cached, and looking up an already-resolved subject name
   with any strategy, including the default `Associated` strategy, no longer
   allocates a task
+* The Schema Registry client now honors the `Retry-After` header on retriable
+  responses (408, 429, 500, 502, 503, 504): it waits the requested number of
+  seconds or until the requested HTTP date, plus up to 10% jitter, instead of
+  its exponential backoff. The wait is capped by `RetriesMaxWaitMs`, and the
+  number of attempts is unchanged. Without a usable header, retries behave as
+  before. The new `SchemaRegistryException.RetryAfter` property exposes the
+  requested wait
 
 ## Fixes
 
