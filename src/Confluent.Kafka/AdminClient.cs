@@ -558,8 +558,12 @@ namespace Confluent.Kafka
         }
 
 
-        private List<Node> extractNodeList(IntPtr nodesPtr, int nodesCount)
+        internal List<Node> extractNodeList(IntPtr nodesPtr, int nodesCount)
         {
+            // librdkafka returns NULL for an empty list, e.g. a partition with no ISR.
+            if (nodesCount == 0)
+                return new List<Node>();
+
             IntPtr[] nodes = new IntPtr[nodesCount];
             Marshal.Copy(nodesPtr, nodes, 0, nodesCount);
 

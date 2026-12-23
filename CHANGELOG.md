@@ -17,6 +17,8 @@
 
 ## Fixes
 
+* Fix `DescribeTopicsAsync` never completing, and a later `Dispose` crashing the
+  process, when a partition has no in-sync replicas
 * Fix a `NullReferenceException` when reading `IClient.Name` from a log handler while a
   consumer, producer or admin client is still being constructed  
 
