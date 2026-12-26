@@ -54,5 +54,19 @@ namespace Confluent.Kafka.UnitTests
             Assert.Single(snap);
             Assert.Equal("v2", snap["k"]);
         }
+
+        // ---- ProducerConfig.DeliveryReportFields ----
+
+        [Fact]
+        public void DeliveryReportFields_SetNull_ClearsValue()
+        {
+            var config = new ProducerConfig { DeliveryReportFields = "key,status" };
+            Assert.Equal("key,status", config.DeliveryReportFields);
+
+            config.DeliveryReportFields = null;
+
+            Assert.Null(config.DeliveryReportFields);
+            Assert.DoesNotContain(config, kv => kv.Key == "dotnet.producer.delivery.report.fields");
+        }
     }
 }

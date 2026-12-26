@@ -19,6 +19,8 @@
 
 * Fix a `NullReferenceException` when reading `IClient.Name` from a log handler while a
   consumer, producer or admin client is still being constructed  
+* Fix a `NullReferenceException` when setting `ProducerConfig.DeliveryReportFields`
+  to `null`; the value is now cleared, as for other properties (#2687)
 
 ## Enhancements
 
