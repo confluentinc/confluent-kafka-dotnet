@@ -1535,7 +1535,7 @@ namespace Confluent.Kafka
         ///     default: all
         ///     importance: low
         /// </summary>
-        public string DeliveryReportFields { get { return Get("dotnet.producer.delivery.report.fields"); } set { this.SetObject("dotnet.producer.delivery.report.fields", value.ToString()); } }
+        public string DeliveryReportFields { get { return Get("dotnet.producer.delivery.report.fields"); } set { this.SetObject("dotnet.producer.delivery.report.fields", value); } }
 
         /// <summary>
         /// <![CDATA[
