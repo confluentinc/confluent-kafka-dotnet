@@ -36,6 +36,9 @@
   when there were none nothing observed it, so the runtime raised it as
   `TaskScheduler.UnobservedTaskException` once the task was finalized, although the
   caller had handled the exception
+* Update `Microsoft.Bcl.Cryptography` to 10.0.16 in `Confluent.SchemaRegistry.Encryption`
+  to address CVE-2026-128145. Only the .NET Framework (`net462`) target references
+  this package
 
 # 2.16.0
 
