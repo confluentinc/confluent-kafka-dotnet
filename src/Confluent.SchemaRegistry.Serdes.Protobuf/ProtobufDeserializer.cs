@@ -141,11 +141,11 @@ namespace Confluent.SchemaRegistry.Serdes
                         subject = await GetSubjectName(topic, isKey, new T().Descriptor.FullName).ConfigureAwait(false);
                     }
                 }
-                payload = await ExecuteRules(context.Component == MessageComponentType.Key,
+                var ruleResult = await ExecuteRules(context.Component == MessageComponentType.Key,
                         subject, context.Topic, context.Headers, RulePhase.Encoding, RuleMode.Read,
                         null, writerSchema, payload, null)
-                    .ContinueWith(t => t.Result is byte[] bytes ? new ReadOnlyMemory<byte>(bytes) : (ReadOnlyMemory<byte>)t.Result)
                     .ConfigureAwait(continueOnCapturedContext: false);
+                payload = ruleResult is byte[] bytes ? new ReadOnlyMemory<byte>(bytes) : (ReadOnlyMemory<byte>)ruleResult;
 
                 message = new T();
                 message.MergeFrom(payload.Span);
@@ -156,10 +156,9 @@ namespace Confluent.SchemaRegistry.Serdes
                     {
                         return await ProtobufUtils.Transform(ctx, fdSet, messageToTransform, transform).ConfigureAwait(false);
                     };
-                    message = await ExecuteRules(context.Component == MessageComponentType.Key,
+                    message = (T)await ExecuteRules(context.Component == MessageComponentType.Key,
                             subject, context.Topic, context.Headers, RuleMode.Read,
                             null, writerSchema, message, fieldTransformer)
-                        .ContinueWith(t => (T)t.Result)
                         .ConfigureAwait(continueOnCapturedContext: false);
                 }
                 

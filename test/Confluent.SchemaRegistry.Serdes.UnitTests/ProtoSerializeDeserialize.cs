@@ -18,6 +18,7 @@
 #pragma warning disable CS0618
 
 using System;
+using System.Threading;
 using System.Threading.Tasks;
 using Xunit;
 using System.Collections.Generic;
@@ -286,6 +287,79 @@ namespace Confluent.SchemaRegistry.Serdes.UnitTests
 
             Headers headers = new Headers();
             await Assert.ThrowsAnyAsync<Exception>(() => serializer.SerializeAsync(user, new SerializationContext(MessageComponentType.Value, testTopic, headers)));
+        }
+
+        [Fact]
+        public async Task CELReadConditionFail()
+        {
+            var deserializer = new ProtobufDeserializer<Person>(schemaRegistryClient);
+            var context = new SerializationContext(MessageComponentType.Value, testTopic, new Headers());
+            var bytes = await SerializePersonWithDomainRules(context,
+                new Rule("testCEL", RuleKind.Condition, RuleMode.Read, "CEL", null, null,
+                    "message.name != 'awesome'", null, "ERROR", false));
+
+            var failure = await Assert.ThrowsAsync<System.Runtime.Serialization.SerializationException>(
+                () => deserializer.DeserializeAsync(bytes, false, context));
+            Assert.IsType<RuleConditionException>(failure.InnerException);
+        }
+
+        [Fact]
+        public async Task DeserializeDoesNotScheduleContinuations()
+        {
+            var deserializer = new ProtobufDeserializer<Person>(schemaRegistryClient);
+            var context = new SerializationContext(MessageComponentType.Value, testTopic, new Headers());
+            var bytes = await SerializePersonWithDomainRules(context);
+            var scheduler = new CountingTaskScheduler();
+
+            var result = await Task.Factory.StartNew(
+                () => deserializer.DeserializeAsync(bytes, false, context),
+                CancellationToken.None, TaskCreationOptions.None, scheduler).Unwrap();
+
+            Assert.Equal("awesome", result.Name);
+            Assert.Equal(1, scheduler.QueuedCount);
+        }
+
+        private async Task<byte[]> SerializePersonWithDomainRules(SerializationContext context, params Rule[] rules)
+        {
+            string schemaStr = @"syntax = ""proto3"";
+            package example;
+
+            message Person {
+                string favorite_color = 1;
+                int32 favorite_number = 2;
+                string name = 3;
+                oneof pii_oneof {
+                    int32 oneof_int32 = 4;
+                    string oneof_string = 5;
+                }
+            }";
+            var schema = new RegisteredSchema("topic-value", 1, 1, schemaStr, SchemaType.Protobuf, null);
+            schema.RuleSet = new RuleSet(new List<Rule>(), rules.ToList());
+            store[schemaStr] = 1;
+            subjectStore["topic-value"] = new List<RegisteredSchema> { schema };
+            var serializer = new ProtobufSerializer<Person>(schemaRegistryClient, new ProtobufSerializerConfig
+            {
+                AutoRegisterSchemas = false,
+                UseLatestVersion = true
+            });
+            return await serializer.SerializeAsync(new Person { Name = "awesome" }, context);
+        }
+
+        private sealed class CountingTaskScheduler : TaskScheduler
+        {
+            private int queuedCount;
+
+            public int QueuedCount => Volatile.Read(ref queuedCount);
+
+            protected override void QueueTask(Task task)
+            {
+                Interlocked.Increment(ref queuedCount);
+                ThreadPool.QueueUserWorkItem(_ => TryExecuteTask(task));
+            }
+
+            protected override bool TryExecuteTaskInline(Task task, bool taskWasPreviouslyQueued) => false;
+
+            protected override IEnumerable<Task> GetScheduledTasks() => Array.Empty<Task>();
         }
 
         [Fact]
