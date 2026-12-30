@@ -1,4 +1,4 @@
-# 2.17.0
+# 2.17.0 (RC2)
 
 ## Upgrade considerations
 
@@ -22,6 +22,7 @@
 
 ## Enhancements
 
+* References librdkafka.redist 2.17.0. Refer to the [librdkafka v2.17.0 release notes](https://github.com/confluentinc/librdkafka/releases/tag/v2.17.0) for more information.
 * Reduce per-message allocations in Schema Registry serializers and
   deserializers: subject names for the `Topic`, `Record` and `TopicRecord`
   strategies are now cached, and looking up an already-resolved subject name
@@ -36,6 +37,9 @@
   when there were none nothing observed it, so the runtime raised it as
   `TaskScheduler.UnobservedTaskException` once the task was finalized, although the
   caller had handled the exception
+* Update `Microsoft.Bcl.Cryptography` to 10.0.16 in `Confluent.SchemaRegistry.Encryption`
+  to address CVE-2026-128145. Only the .NET Framework (`net462`) target references
+  this package
 
 # 2.16.0
 
