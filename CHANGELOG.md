@@ -14,11 +14,9 @@
   must return a `ValueTask<string>` (for example `new ValueTask<string>(subject)`).
   The delegate and `AssociatedNameStrategy.GetSubjectNameAsync` were introduced
   in 2.14.0.
-
-## Fixes
-
-* Fix a `NullReferenceException` when reading `IClient.Name` from a log handler while a
-  consumer, producer or admin client is still being constructed  
+* On Windows, the zlib DLL shipped in `librdkafka.redist` is now named `libz.dll`
+  instead of `z.dll`, following its new name in zlib 1.4. If your packaging or
+  deployment lists native DLLs by name, update it accordingly.
 
 ## Enhancements
 
@@ -31,6 +29,8 @@
 
 ## Fixes
 
+* Fix a `NullReferenceException` when reading `IClient.Name` from a log handler while a
+  consumer, producer or admin client is still being constructed
 * Fix every failed Schema Registry request made through `CachedSchemaRegistryClient`'s
   cache (e.g. `GetSchemaAsync`, `LookupSchemaAsync`) leaving an unobserved task
   exception: the error was also set on the task cached for concurrent callers, and
@@ -39,7 +39,7 @@
   caller had handled the exception
 * Update `Microsoft.Bcl.Cryptography` to 10.0.16 in `Confluent.SchemaRegistry.Encryption`
   to address CVE-2026-128145. Only the .NET Framework (`net462`) target references
-  this package
+  this package (#2716)
 
 # 2.16.0
 
