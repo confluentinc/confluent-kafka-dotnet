@@ -1,4 +1,4 @@
-# 2.17.0
+# 2.17.0 (RC2)
 
 ## Upgrade considerations
 
@@ -22,6 +22,7 @@
 
 ## Enhancements
 
+* References librdkafka.redist 2.17.0. Refer to the [librdkafka v2.17.0 release notes](https://github.com/confluentinc/librdkafka/releases/tag/v2.17.0) for more information.
 * Reduce per-message allocations in Schema Registry serializers and
   deserializers: subject names for the `Topic`, `Record` and `TopicRecord`
   strategies are now cached, and looking up an already-resolved subject name
