@@ -1047,7 +1047,13 @@ namespace Confluent.SchemaRegistry.Serdes.UnitTests
             var scheduler = new QueueCountingTaskScheduler();
 
             var bytes = await Task.Factory.StartNew(
-                () => serializer.SerializeAsync(person, context),
+                () =>
+                {
+                    var task = serializer.SerializeAsync(person, context);
+                    // Also catches work queued to any other scheduler.
+                    Assert.True(task.IsCompleted);
+                    return task;
+                },
                 CancellationToken.None, TaskCreationOptions.None, scheduler).Unwrap();
 
             Assert.Equal(expected, bytes);
