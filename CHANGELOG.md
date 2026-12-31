@@ -1,4 +1,4 @@
-# 2.17.0 (RC2)
+# 2.17.0 (RC3)
 
 ## Upgrade considerations
 
