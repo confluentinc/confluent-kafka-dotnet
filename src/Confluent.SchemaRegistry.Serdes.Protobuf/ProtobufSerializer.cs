@@ -285,10 +285,9 @@ namespace Confluent.SchemaRegistry.Serdes
                         await ValidateInlineRules(fdSet, value).ConfigureAwait(false);
                     }
 
-                    value = await ExecuteRules(context.Component == MessageComponentType.Key,
+                    value = (T)await ExecuteRules(context.Component == MessageComponentType.Key,
                             subject, context.Topic, context.Headers, RuleMode.Write,
                             null, latestSchema, value, fieldTransformer)
-                        .ContinueWith(t => (T)t.Result)
                         .ConfigureAwait(continueOnCapturedContext: false);
 
                     if (ValidationEnabled(ValidationRulesExecution.AfterDomainRules))
@@ -307,10 +306,9 @@ namespace Confluent.SchemaRegistry.Serdes
 
                 var buffer = new byte[value.CalculateSize()];
                 value.WriteTo(buffer);
-                buffer = await ExecuteRules(context.Component == MessageComponentType.Key,
+                buffer = (byte[])await ExecuteRules(context.Component == MessageComponentType.Key,
                         subject, context.Topic, context.Headers, RulePhase.Encoding, RuleMode.Write,
                         null, latestSchema, buffer, null)
-                    .ContinueWith(t => (byte[])t.Result)
                     .ConfigureAwait(continueOnCapturedContext: false);
 
                 var schemaIdSize = schemaIdEncoder.CalculateSize(ref schemaId);

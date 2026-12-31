@@ -18,6 +18,7 @@
 #pragma warning disable CS0618
 
 using System;
+using System.Threading;
 using System.Threading.Tasks;
 using Xunit;
 using System.Collections.Generic;
@@ -285,7 +286,9 @@ namespace Confluent.SchemaRegistry.Serdes.UnitTests
             };
 
             Headers headers = new Headers();
-            await Assert.ThrowsAnyAsync<Exception>(() => serializer.SerializeAsync(user, new SerializationContext(MessageComponentType.Value, testTopic, headers)));
+            var failure = await Assert.ThrowsAsync<System.Runtime.Serialization.SerializationException>(
+                () => serializer.SerializeAsync(user, new SerializationContext(MessageComponentType.Value, testTopic, headers)));
+            Assert.IsType<RuleConditionException>(failure.InnerException);
         }
 
         [Fact]
@@ -1031,6 +1034,90 @@ namespace Confluent.SchemaRegistry.Serdes.UnitTests
             Assert.Equal(301, System.Net.IPAddress.NetworkToHostOrder(BitConverter.ToInt32(bytesA1, 1)));
             Assert.Equal(402, System.Net.IPAddress.NetworkToHostOrder(BitConverter.ToInt32(bytesB1, 1)));
             Assert.Equal(301, System.Net.IPAddress.NetworkToHostOrder(BitConverter.ToInt32(bytesA2, 1)));
+        }
+
+        [Fact]
+        public async Task SerializeDoesNotScheduleContinuations()
+        {
+            var serializer = CreateSerializerWithEncodingRules(new RuleRegistry());
+            var context = new SerializationContext(MessageComponentType.Value, testTopic, new Headers());
+            var person = new Person { Name = "awesome" };
+            // The first call parses and caches the schema.
+            var expected = await serializer.SerializeAsync(person, context);
+            var scheduler = new QueueCountingTaskScheduler();
+
+            var bytes = await Task.Factory.StartNew(
+                () =>
+                {
+                    var task = serializer.SerializeAsync(person, context);
+                    // Also catches work queued to any other scheduler.
+                    Assert.True(task.IsCompleted);
+                    return task;
+                },
+                CancellationToken.None, TaskCreationOptions.None, scheduler).Unwrap();
+
+            Assert.Equal(expected, bytes);
+            // Only the task started above.
+            Assert.Equal(1, scheduler.QueuedCount);
+        }
+
+        [Fact]
+        public async Task PayloadEncryptionFail()
+        {
+            var ruleRegistry = new RuleRegistry();
+            ruleRegistry.RegisterExecutor(new EncryptionExecutor(dekRegistryClient, clock));
+            // No encrypt.kek.name, so the rule fails.
+            var serializer = CreateSerializerWithEncodingRules(ruleRegistry,
+                new Rule("encryptPII", RuleKind.Transform, RuleMode.WriteRead, "ENCRYPT_PAYLOAD", null,
+                    new Dictionary<string, string>()));
+            var context = new SerializationContext(MessageComponentType.Value, testTopic, new Headers());
+
+            var failure = await Assert.ThrowsAsync<System.Runtime.Serialization.SerializationException>(
+                () => serializer.SerializeAsync(new Person { Name = "awesome" }, context));
+            Assert.IsType<RuleException>(failure.InnerException);
+        }
+
+        private ProtobufSerializer<Person> CreateSerializerWithEncodingRules(RuleRegistry ruleRegistry, params Rule[] rules)
+        {
+            string schemaStr = @"syntax = ""proto3"";
+            package example;
+
+            message Person {
+                string favorite_color = 1;
+                int32 favorite_number = 2;
+                string name = 3;
+                oneof pii_oneof {
+                    int32 oneof_int32 = 4;
+                    string oneof_string = 5;
+                }
+            }";
+            var schema = new RegisteredSchema("topic-value", 1, 1, schemaStr, SchemaType.Protobuf, null);
+            schema.RuleSet = new RuleSet(new List<Rule>(), new List<Rule>(), rules.ToList());
+            store[schemaStr] = 1;
+            subjectStore["topic-value"] = new List<RegisteredSchema> { schema };
+            var config = new ProtobufSerializerConfig
+            {
+                AutoRegisterSchemas = false,
+                UseLatestVersion = true
+            };
+            return new ProtobufSerializer<Person>(schemaRegistryClient, config, ruleRegistry);
+        }
+
+        private sealed class QueueCountingTaskScheduler : TaskScheduler
+        {
+            private int queuedCount;
+
+            public int QueuedCount => Volatile.Read(ref queuedCount);
+
+            protected override void QueueTask(Task task)
+            {
+                Interlocked.Increment(ref queuedCount);
+                ThreadPool.QueueUserWorkItem(_ => TryExecuteTask(task));
+            }
+
+            protected override bool TryExecuteTaskInline(Task task, bool taskWasPreviouslyQueued) => false;
+
+            protected override IEnumerable<Task> GetScheduledTasks() => Array.Empty<Task>();
         }
     }
 }
